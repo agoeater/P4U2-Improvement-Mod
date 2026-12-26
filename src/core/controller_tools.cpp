@@ -38,6 +38,7 @@ ToolsConfig ToolsConfig::fromIni(const Ini& ini, std::vector<std::string>* w) {
     addr("pad_slots", c.padSlots);
     addr("owner_side", c.ownerSide);
     addr("hud_flag", c.hudFlag);
+    c.frameStop = ini.getBool("tools", "frame_stop", true);
     c.practiceDelay = std::clamp(static_cast<int>(ini.getInt("tools", "practice_delay", 0)), 0, kPracticeDelayMax);
     c.bgmLive = ini.getBool("tools", "bgm_live", false);
     c.trainBgm = unescapeName(ini.get("tools", "training_bgm_file"));
@@ -446,6 +447,7 @@ std::vector<Controller::ToolRow> Controller::toolRows() const {
     onOff(Tool::ShowHit, tr("判定"), view_.hitboxes);
     out.back().row.sub = tr("決定で種類を選ぶ");
     onOff(Tool::ShowMeter, tr("フレーム"), view_.frameMeter);
+    if (view_.frameMeter) out.back().row.sub = s_.tools.frameStop ? tr("動きが終わると止まる") : tr("流し続ける");
     onOff(Tool::ShowDamage, tr("ダメージ"), view_.damage);
     if (s_.input.configured()) onOff(Tool::ShowInput, tr("入力の受付"), s_.input.show);
     }
@@ -660,7 +662,14 @@ void Controller::toolAct(Tool id, int dir, const IMemory& mem, IMemoryWriter* wr
             s_.colors.fill = press ? (s_.colors.fill / 20 * 20 + 20) % 220 : std::clamp((s_.colors.fill / 20 + dir) * 20, 0, 200);
             pendingToolIni_.push_back({"hitbox", "fill", std::to_string(s_.colors.fill)});
             break;
-        case Tool::ShowMeter: view_.frameMeter = !view_.frameMeter; break;
+        case Tool::ShowMeter: {  // オフ → 動きが終わると止まる → 流し続ける
+            const int now = !view_.frameMeter ? 0 : s_.tools.frameStop ? 1 : 2, to = cycle(now, 3);
+            view_.frameMeter = to != 0;
+            if (!to || s_.tools.frameStop == (to == 1)) break;
+            s_.tools.frameStop = to == 1;
+            pendingToolIni_.push_back({"tools", "frame_stop", s_.tools.frameStop ? "true" : "false"});
+            break;
+        }
         case Tool::ShowDamage: view_.damage = !view_.damage; break;
         case Tool::ShowInput:
             s_.input.show = !s_.input.show;

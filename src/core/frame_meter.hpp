@@ -30,14 +30,31 @@ struct MoveSummary {
     int recovery = 0;
 };
 
+// 画面に出すフレームメーター 1 枚ぶん
+struct MeterView {
+    static constexpr int kCells = 120;
+    struct Cell {
+        bool used = false;
+        bool old = false;       // 右端まで行って左端から描き直しているときの、前の周のマス
+        FrameKind kind = FrameKind::Idle;
+        uint8_t inv = 0;
+        int count = 0;          // 同じ色が続く所の最後のマスなら、そのフレーム数（発生は、攻撃が出るフレームを含む）。ほかは 0
+    };
+    Cell cells[2][kCells];
+    bool ready = false;         // 試合のフレームを読めている
+    bool fixed = false;         // 左端が動きの始まり（10F ごとの目盛りを引ける）
+};
+
 class FrameMeter {
 public:
-    explicit FrameMeter(size_t capacity = 120);
+    explicit FrameMeter(size_t capacity = 480);
     void push(const PlayerFrame& p1, const PlayerFrame& p2);
     void clear();
 
     const std::deque<FrameKind>& row(int player) const { return rows_[player & 1]; }
     const std::deque<uint8_t>& invulnRow(int player) const { return inv_[player & 1]; }
+    // stop = true: 動きの始まりから左詰めで並べ、2 人とも動ける状態に戻ったら止める。false: 右端が今のフレームで、流れ続ける
+    MeterView view(bool stop) const;
     std::optional<int> advantage() const { return advantage_; }   // P1 から見た有利フレーム（＋で有利）
     std::optional<MoveSummary> lastMove(int player) const { return last_[player & 1]; }
     uint64_t frameCount() const { return frame_; }
@@ -54,11 +71,19 @@ private:
     void step(int p, const PlayerFrame& f);
     void relabel(int p, uint64_t from, uint64_t to, FrameKind was, FrameKind kind);
     bool pushLate(int p, const PlayerFrame& f);
+    void pushBar();
 
     size_t cap_;
     uint64_t frame_ = 0;
     std::deque<FrameKind> rows_[2];
     std::deque<uint8_t> inv_[2];
+    // 止めて見せるほうの中身。2 人とも何もしていないフレームは、次の動きが続きだったときにだけ足す
+    std::deque<FrameKind> bar_[2];
+    std::deque<uint8_t> barInv_[2];
+    uint64_t barFrom_ = 0;     // 動きの始まりのフレーム
+    uint64_t barDropped_ = 0;  // 長すぎて捨てたフレーム数
+    uint64_t barGap_ = 0;      // 最後の動きのあと、2 人とも何もしていないフレーム数
+    bool lateHit_ = false;     // このフレームの攻撃は、前の技の続き（あとから出るペルソナ）
     Seg seg_[2];
     // 本人が先に動けるようになった技。あとからペルソナや飛び道具の攻撃が出たら、この技の続きとして数える
     struct Late { bool on = false; Seg seg; uint64_t end = 0; };

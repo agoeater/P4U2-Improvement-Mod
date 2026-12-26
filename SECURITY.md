@@ -178,10 +178,10 @@ If you'd rather not run it, copy `d3d9.dll` by hand.
 ## Checking it yourself
 
 - **The safest way is to build it from this source** (see [README.md](README.md#build-it-yourself)) and use your own `d3d9.dll`.
-- To check the release file: the `d3d9.dll` in the v23 release was compared with one built from this source using MSVC
-  19.44.35230. Only 16 of its 1,641,472 bytes differed: two compiler-made names that depend on the folder the source is in,
-  and the build time stored in the file. SHA-256 of the `d3d9.dll` in v23 (the same file is in the zip and on its own):
-  `77d6a80462ebdce110f9c9719df0e2b69e032a0e2097ea8bc3f89759400f7856`
+- To check the release file: the `d3d9.dll` in the v24 release was compared with one built from this source using MSVC
+  19.44.35230. Only 16 of its 1,646,592 bytes differed: two compiler-made names that depend on the folder the source is in,
+  and the build time stored in the file. SHA-256 of the `d3d9.dll` in v24 (the same file is in the zip and on its own):
+  `9f48367a82d26008d39ccf499a8b22954caa26e2d5a4f6b96fb5edbe496535df`
 - To list every place that sends data, starts a program, loads a DLL or writes a file:
 
 ```sh

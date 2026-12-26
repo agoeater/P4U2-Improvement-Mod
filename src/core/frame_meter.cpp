@@ -9,11 +9,12 @@ FrameMeter::FrameMeter(size_t capacity) : cap_(capacity < 10 ? 10 : capacity) {}
 void FrameMeter::clear() {
     frame_ = 0;
     for (int p = 0; p < 2; ++p) {
-        rows_[p].clear(); inv_[p].clear(); seg_[p] = Seg{}; late_[p] = Late{}; last_[p].reset(); freeAt_[p].reset(); guardEnd_[p].reset(); hp_[p].reset();
+        rows_[p].clear(); inv_[p].clear(); bar_[p].clear(); barInv_[p].clear(); seg_[p] = Seg{}; late_[p] = Late{}; last_[p].reset(); freeAt_[p].reset(); guardEnd_[p].reset(); hp_[p].reset();
         stunned_[p] = guarding_[p] = hitting_[p] = dashing_[p] = false;
     }
     advantage_.reset();
     interaction_ = false;
+    barFrom_ = barDropped_ = barGap_ = 0;
 }
 
 // frame_ はまだ今のフレームを足す前の値。行の i 番目はフレーム (frame_ - size + i)。[from, to) の was を kind に直す
@@ -24,6 +25,65 @@ void FrameMeter::relabel(int p, uint64_t from, uint64_t to, FrameKind was, Frame
         auto& k = row[static_cast<size_t>(f - firstFrame)];
         if (k == was) k = kind;
     }
+    const uint64_t firstBar = barFrom_ + barDropped_;
+    for (uint64_t f = std::max(from, firstBar); f < std::min(to, firstBar + bar_[p].size()); ++f) {
+        auto& k = bar_[p][static_cast<size_t>(f - firstBar)];
+        if (k == was) k = kind;
+    }
+}
+
+// このフレームを、止めて見せるほうに足す（step のあと、frame_ を進める前に呼ぶ）
+void FrameMeter::pushBar() {
+    constexpr uint64_t kJoin = 20;  // 2 人とも動ける時間がこれより短ければ、続きの動きとして同じ棒に並べる
+    if (rows_[0].back() == FrameKind::Idle && rows_[1].back() == FrameKind::Idle) { ++barGap_; return; }
+    if (bar_[0].empty() || (barGap_ > kJoin && !lateHit_)) {
+        for (int p = 0; p < 2; ++p) { bar_[p].clear(); barInv_[p].clear(); }
+        barFrom_ = frame_;
+        barDropped_ = barGap_ = 0;
+    }
+    for (uint64_t back = barGap_ + 1; back-- > 0;) {
+        for (int p = 0; p < 2; ++p) {
+            const bool have = back < rows_[p].size();
+            bar_[p].push_back(have ? rows_[p][rows_[p].size() - 1 - static_cast<size_t>(back)] : FrameKind::Idle);
+            barInv_[p].push_back(have ? inv_[p][inv_[p].size() - 1 - static_cast<size_t>(back)] : uint8_t{0});
+        }
+    }
+    barGap_ = 0;
+    while (bar_[0].size() > cap_) {
+        for (int p = 0; p < 2; ++p) { bar_[p].pop_front(); barInv_[p].pop_front(); }
+        ++barDropped_;
+    }
+}
+
+MeterView FrameMeter::view(bool stop) const {
+    constexpr uint64_t N = MeterView::kCells;
+    MeterView v;
+    v.ready = !rows_[0].empty();
+    v.fixed = stop;
+    for (int p = 0; p < 2; ++p) {
+        const auto& row = stop ? bar_[p] : rows_[p];
+        const auto& inv = stop ? barInv_[p] : inv_[p];
+        const uint64_t dropped = stop ? barDropped_ : frame_ - row.size();
+        const uint64_t total = dropped + row.size();
+        if (row.empty()) continue;
+        const uint64_t page = (total - 1) / N * N;  // 今の周の左端
+        size_t run = 0;                             // 同じ色が続く所の始まり
+        for (size_t i = 0; i < row.size(); ++i) {
+            if (i && row[i] != row[i - 1]) run = i;
+            const uint64_t at = dropped + i;
+            if (total - at > N) continue;
+            auto& c = v.cells[p][stop ? at % N : N - (total - at)];
+            c.used = true;
+            c.old = stop && at < page;
+            c.kind = row[i];
+            c.inv = inv[i];
+            const bool end = i + 1 == row.size() || row[i + 1] != row[i];
+            if (!end || row[i] == FrameKind::Idle || (run == 0 && dropped)) continue;  // 始まりを捨てた所は数えられない
+            c.count = static_cast<int>(i - run) + 1;
+            if (row[i] == FrameKind::Startup && i + 1 < row.size() && row[i + 1] == FrameKind::Active) ++c.count;
+        }
+    }
+    return v;
 }
 
 // 本人の技が終わったあと（動ける・移動中など）に出ている、ペルソナや飛び道具の攻撃。扱ったら true
@@ -38,6 +98,7 @@ bool FrameMeter::pushLate(int p, const PlayerFrame& f) {
         l.seg.recovery = 0;
         relabel(p, l.seg.start, l.end, FrameKind::Busy, FrameKind::Startup);
     }
+    lateHit_ = true;
     ++l.seg.active;
     last_[p] = MoveSummary{l.seg.startup, l.seg.active, l.seg.recovery};
     return true;
@@ -125,7 +186,9 @@ void FrameMeter::push(const PlayerFrame& p1, const PlayerFrame& p2) {
         dashing_[p] = f[p]->dashing;
         hp_[p] = f[p]->hp;
     }
+    lateHit_ = false;
     for (int p = 0; p < 2; ++p) step(p, *f[p]);
+    pushBar();
 
     if (interaction_ && !stunned[0] && !stunned[1] && freeAt_[0] && freeAt_[1]) {
         advantage_ = static_cast<int>(static_cast<int64_t>(*freeAt_[1]) - static_cast<int64_t>(*freeAt_[0]));

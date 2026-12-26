@@ -204,15 +204,38 @@ int wmain(int argc, wchar_t** argv) {
         o.end();
         if (!saveBmp(dev, out + L"\\" + name)) ++ng;
     };
-    auto common = [&](int w, int h) { drawFrameMeter(o, fm, w, h, s); drawPanel(o, p, 10 * s, 10 * s, s, theme); };
+    auto common = [&](int w, int h) { drawFrameMeter(o, fm.view(true), w, h, s); drawPanel(o, p, 10 * s, 10 * s, s, theme); };
     shot(L"pause.bmp", [&](int w, int h) {
         UiWindow q = p;
         q.hints.push_back({"F8", tr("一時停止"), true, true});
         q.hints.push_back({"F9", tr("コマ送り")});
-        drawFrameMeter(o, fm, w, h, s);
+        drawFrameMeter(o, fm.view(true), w, h, s);
         drawPanel(o, q, 10 * s, 10 * s, s, theme);
         drawPauseBar(o, {{"F8", tr("再開")}, {"F9", tr("コマ送り")}}, w, h, s, theme);
     });
+    {   // フレームメーター: 1 回の技・あとから出るペルソナ・長いコンボ（2 周目）・流し続けるほう
+        auto run = [](const char* p1, const char* p2, int times = 1) {
+            auto one = [](char c) {
+                PlayerFrame f;
+                f.actionable = c == '.' || c == 'a' || c == 't';
+                f.hitboxActive = c == 'A' || c == 'a'; f.bodyActive = c == 'A';
+                f.common = f.actionable || c == 'G' || c == 'H';
+                f.blockstun = c == 'G'; f.hitstun = c == 'H';
+                f.invulnerable = c == 'i' ? kInvAll : c == 't' ? kInvThrow : 0;
+                return f;
+            };
+            FrameMeter m;
+            for (int n = 0; n < times; ++n) for (size_t i = 0; p1[i]; ++i) m.push(one(p1[i]), one(p2[i]));
+            for (int i = 0; i < 60; ++i) m.push(PlayerFrame{}, PlayerFrame{});
+            return m;
+        };
+        const auto once = run("xxxxxxxxxAAAxxxxxxxxxxxxxxxxxx......", ".........GGGGGGGGGGGGGGGGGGGGGGG....");
+        const auto late = run("iiiiixxxxxxxxxxxxxxx....................aaaa............", "........................................HHHHHHHHHHHHtttt");
+        const auto combo = run("xxxxxxAxAxxxxxxxxxxxx..", ".......HHHHHHHHHHHHHHHH", 8);
+        const wchar_t* names[] = {L"meter_once.bmp", L"meter_late.bmp", L"meter_wrap.bmp", L"meter_flow.bmp"};
+        const MeterView views[] = {once.view(true), late.view(true), combo.view(true), once.view(false)};
+        for (int i = 0; i < 4; ++i) shot(names[i], [&](int w, int h) { drawFrameMeter(o, views[i], w, h, s); });
+    }
     shot(L"chara.bmp", [&](int w, int h) { common(w, h); UiAnim a; a.shown = 1; drawMenu(o, sc.menuWindow(), w, h, s, theme, a, 0.1f, &pd); });
     // いろいろなキャラと色（キャラ, 色, ペルソナ色, フラグ 4 = シャドウ, メガネ, ステージ, 曲）
     static const int cases[][7] = {{4, 0, 5, 4, 2, 20, 134}, {12, 3, 3, 0, -1, 32, 46}, {18, 1, 9, 4, 7, 17, 137}, {8, 27, 0, 0, 12, 22, 121},

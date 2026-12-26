@@ -35,7 +35,7 @@ void drawNotice(Overlay& o, const std::string& text, int below, int screenW, flo
 // 再戦の間、部屋やキャラ選択を覆う画面。stage = 4 段階のどこか、shown = 出方（0〜1）
 void drawRematchCover(Overlay& o, const std::string& text, int stage, float shown, double now, int screenW, int screenH, float scale, const UiTheme& th);
 void drawJoins(Overlay& o, const std::vector<JoinLine>& lines, double now, int screenW, float scale, const UiTheme& th);
-void drawFrameMeter(Overlay& o, const FrameMeter& fm, int screenW, int screenH, float scale);
+void drawFrameMeter(Overlay& o, const MeterView& v, int screenW, int screenH, float scale);
 void drawNetGraph(Overlay& o, const NetMeter& net, int screenW, int screenH, float scale);
 void drawOnlineCard(Overlay& o, const OnlineCard& card, int screenW, int screenH, float scale, const UiTheme& th);
 

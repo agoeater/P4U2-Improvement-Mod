@@ -591,7 +591,7 @@ struct Mod::Impl {
         const auto& perm = ctl->perm();
         const auto& view = ctl->view();
         if (perm.overlay && view.hitboxes) drawHitboxes(overlay, ctl->rects(), ctl->origins(), ctl->settings().colors, s);
-        if (perm.overlay && view.frameMeter && ctl->frame().players[0].frameFlagsKnown) drawFrameMeter(overlay, ctl->frameMeter(), w, h, s);
+        if (perm.overlay && view.frameMeter && ctl->frame().players[0].frameFlagsKnown) drawFrameMeter(overlay, ctl->frameMeter().view(ctl->settings().tools.frameStop), w, h, s);
         if (ctl->onlineView()) {
             if (ctl->online().battle()) { if (view.netGraph) drawNetGraph(overlay, ctl->net(), w, h, s); }
             else if (ctl->online().loaded()) drawOnlineCard(overlay, ctl->online().card(), w, h, s, theme);

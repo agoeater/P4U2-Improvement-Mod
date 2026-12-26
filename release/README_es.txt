@@ -1,4 +1,4 @@
-﻿P4U2 Improvement Mod  v23
+﻿P4U2 Improvement Mod  v24
 Para la versión de Steam de Persona 4 Arena Ultimax (no oficial)
 
 == Lee esto primero ==
@@ -40,6 +40,8 @@ Estas teclas no llegan al juego (por defecto el juego también usa TAB como STAR
 
 == Funciones ==
 - Hitboxes, medidor de frames, ventaja, daño y reducción de combo (Entrenamiento, repeticiones, versus sin conexión)
+- El medidor de frames se detiene cuando ambos jugadores pueden actuar de nuevo y muestra los frames de cada parte. En TAB >
+  "Frames" puedes volver al desplazamiento continuo.
 - Cambiar personaje, color, Persona, gafas, escenario y música sin salir de Entrenamiento, con vista previa
 - Acciones del muñeco: golpes al levantarse, tras bloquear y tras recibir un golpe, incluidos los Burst
 - Hitboxes: en TAB > "Hitboxes", pulsa Enter para mostrar u ocultar por separado hurtboxes, cajas de ataque, cajas de

@@ -1,4 +1,4 @@
-﻿P4U2 Improvement Mod  v23
+﻿P4U2 Improvement Mod  v24
 For the Steam version of Persona 4 Arena Ultimax (unofficial)
 
 == Read this first ==
@@ -40,6 +40,8 @@ These keys are not passed to the game (by default the game also uses TAB as STAR
 
 == Features ==
 - Hitboxes, frame meter, frame advantage, damage and combo scaling (Training, replays, offline versus)
+- The frame meter stops when both players can act again and shows the frame count of each part. TAB > "Frames" can switch it
+  back to constant scrolling.
 - Change character, color, Persona, glasses, stage and music without leaving Training Mode, with previews
 - Dummy actions: moves on wake-up, after blocking and after being hit, including Bursts
 - Hitbox display: press Enter on TAB > "Hitboxes" to show or hide hurtboxes, attack boxes, push boxes, throw range and the

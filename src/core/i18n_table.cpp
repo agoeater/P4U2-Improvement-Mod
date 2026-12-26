@@ -271,6 +271,8 @@ const TrRow kTrTable[] = {
     {{"2P の判定を出すか", "Show boxes for 2P", "是否显示 2P 的判定", "2P의 판정을 표시할지", "Mostrar as caixas do 2P", "Mostrar las cajas de 2P"}},
     {{"判定", "Hitboxes", "判定", "판정", "Hitboxes", "Hitboxes"}},
     {{"入力の受付", "Input check", "输入受理", "입력 접수", "Leitura de comandos", "Lectura de comandos"}},
+    {{"動きが終わると止まる", "Stops after each action", "动作结束后停止", "동작이 끝나면 멈춤", "Para após cada ação", "Se detiene tras cada acción"}},
+    {{"流し続ける", "Keeps scrolling", "持续滚动", "계속 흐름", "Rolagem contínua", "Desplazamiento continuo"}},
     {{"体力ゲージ", "Life gauge", "体力槽", "체력 게이지", "Barra de vida", "Barra de vida"}},
     {{"隠す", "Hide", "隐藏", "숨기기", "Ocultar", "Ocultar"}},
     {{"出す", "Show", "显示", "표시", "Mostrar", "Mostrar"}},

@@ -51,6 +51,7 @@ struct ToolsConfig {
     std::vector<int> bgmOwned;  // 持っている曲（キャラ選択で見えた一覧。mod が書く）
     std::string trainBgm;       // トレーニングで鳴らす、取り込んだ曲の名前（空 = ゲームの曲。mod が書く）
     AddrExpr hudFlag;         // 体力ゲージなどを出さない印（i32 の 1 のビット）
+    bool frameStop = true;    // フレームメーターを、動きが終わったら止める（false = 流し続ける）
     int practiceDelay = 0;    // トレーニングで付ける入力遅延（フレーム）
     uint32_t pads[kPadActions] = {};  // アケコン・パッドの割り当て（ゲームの入力のビットの組み合わせ。0 = なし）
     static ToolsConfig fromIni(const Ini& ini, std::vector<std::string>* warnings);

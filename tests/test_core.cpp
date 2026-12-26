@@ -411,6 +411,76 @@ TEST(frame_meter_late_persona_attack) {
     CHECK(run("xxxxx.....").row(0)[1] == FrameKind::Busy);
 }
 
+TEST(frame_meter_stops_and_counts) {
+    // . 動ける / x 動けない / A 本人の判定 / a 動けるがペルソナの判定 / G ガード硬直
+    auto feed = [](FrameMeter& m, const std::string& p1, const std::string& p2 = "") {
+        auto one = [](char c) {
+            PlayerFrame f;
+            f.actionable = c == '.' || c == 'a';
+            f.hitboxActive = c == 'A' || c == 'a';
+            f.bodyActive = c == 'A';
+            f.common = f.actionable || c == 'G';
+            f.blockstun = c == 'G';
+            return f;
+        };
+        for (size_t i = 0; i < p1.size(); ++i) m.push(one(p1[i]), one(i < p2.size() ? p2[i] : '.'));
+    };
+    auto idle = [](int n) { return std::string(static_cast<size_t>(n), '.'); };
+    // 並び（1 文字 = 1 マス。小文字 = 前の周）と、数字の一覧
+    auto show = [](const MeterView& v, int p = 0) {
+        std::string s;
+        for (auto& c : v.cells[p]) {
+            const char k = ".SARBHG"[static_cast<int>(c.kind)];
+            s += !c.used ? ' ' : c.old ? static_cast<char>(k == '.' ? ',' : k + 32) : k;
+        }
+        while (!s.empty() && s.back() == ' ') s.pop_back();
+        for (int i = 0; i < MeterView::kCells; ++i) if (v.cells[p][i].count) s += " " + std::to_string(i) + ":" + std::to_string(v.cells[p][i].count);
+        return s;
+    };
+    FrameMeter m;
+    CHECK(!m.view(true).ready);
+    feed(m, idle(30));
+    CHECK(m.view(true).ready && m.view(true).fixed && show(m.view(true)).empty());
+    feed(m, "xxxxAAxxx", "....GGGGGGG");
+    const std::string first = "SSSSAARRR 3:5 5:2 8:3";       // 発生は、攻撃が出るフレームを含む
+    CHECK(show(m.view(true)) == first && show(m.view(true), 1) == "....GGGGG 8:5");
+    feed(m, "..", "GG");
+    CHECK(show(m.view(true)) == "SSSSAARRR.. 3:5 5:2 8:3" && show(m.view(true), 1) == "....GGGGGGG 10:7");
+    feed(m, idle(1000));                                     // 何もしなければ、ずっと残る
+    CHECK(show(m.view(true)) == "SSSSAARRR.. 3:5 5:2 8:3" && show(m.view(true), 1) == "....GGGGGGG 10:7");
+    feed(m, "xx");                                           // 次の動きで、左端から描き直す
+    CHECK(show(m.view(true)) == "SS 1:2");
+    feed(m, "...xAx");                                       // すぐ次の動きなら続き（攻撃の出ない動きは後で直る）
+    CHECK(show(m.view(true)) == "BB...SAR 1:2 5:2 6:1 7:1");
+    feed(m, idle(20)); feed(m, "x"); CHECK(m.view(true).cells[0][28].used);
+    feed(m, idle(21)); feed(m, "x"); CHECK(show(m.view(true)) == "S 0:1");
+    // あとから出るペルソナの攻撃は、間が空いても同じ棒に並べる
+    m.clear(); feed(m, "xxxxx" + idle(50));
+    CHECK(show(m.view(true)) == "BBBBB 4:5");
+    feed(m, "aaa" + idle(40));
+    CHECK(show(m.view(true)) == "SSSSS" + idle(50) + "AAA 4:5 57:3");
+    // 右端まで行ったら左端から。前の周のマスは残し、始まりの数え方は周をまたいでも変わらない
+    m.clear(); feed(m, std::string(118, 'x') + "AAAAxx");
+    auto v = m.view(true);
+    CHECK(show(v).substr(0, 6) == "AARRss" && show(v).size() > 120 && show(v)[119] == 'a' && v.cells[0][1].count == 4 && v.cells[0][3].count == 2 && v.cells[0][117].count == 119 && v.cells[0][117].old);
+    feed(m, std::string(600, 'x'));                          // とても長い動き: 始まりを捨てたら数字を出さない
+    v = m.view(true);
+    int numbers = 0;
+    for (auto& c : v.cells[0]) numbers += c.count != 0;
+    CHECK(numbers == 0 && v.cells[0][0].used);
+    // 流し続けるほう: 右端が今
+    m.clear(); feed(m, "xxAAx...");
+    v = m.view(false);
+    CHECK(!v.fixed && !v.cells[0][111].used && v.cells[0][112].kind == FrameKind::Startup && v.cells[0][113].count == 3 && v.cells[0][115].count == 2 && v.cells[0][116].count == 1 && v.cells[0][119].kind == FrameKind::Idle);
+    feed(m, idle(500));
+    v = m.view(false);
+    CHECK(v.cells[0][0].used && v.cells[0][0].kind == FrameKind::Idle);
+    // 容量が小さくても壊れない
+    FrameMeter tiny(10);
+    feed(tiny, "xxAAx" + idle(15) + "xx" + std::string(40, 'x') + idle(30) + "x");
+    CHECK(tiny.view(true).ready && tiny.view(false).ready);
+}
+
 TEST(perf_log_line) {
     PerfLog p;
     PerfInfo i;
@@ -3813,6 +3883,25 @@ TEST(color_edit_needs_training) {
     for (int i = 0; i < 60; ++i) c.tick(g.m, i / 60.0, 1920, 1080, &g.m);
     CHECK(g.m.get<uint32_t>(ColorGame::pal(0, 0) + 0x48 + 4) == ColorGame::orig(1));
     CHECK(g.m.get<int32_t>(ColorGame::pal(0, 0) + 0x14) == 0 && g.m.get<uint32_t>(ColorGame::HUD) == 4);
+}
+
+TEST(tools_frame_meter_modes) {
+    ColorGame g;
+    Controller c = makeController(g, nullptr);
+    double t = 0;
+    for (int i = 0; i < 5; ++i) { g.m.set<int64_t>(FakeGame::P1 + 8, i + 1); c.tick(g.m, t, 1920, 1080, &g.m); t += 1.0 / 60; }
+    c.onToolAction(Action::ToggleTools, g.m, &g.m);
+    goRow(c, g.m, "フレーム");
+    (void)c.takeToolIni();
+    auto state = [&] { return std::pair{c.view().frameMeter, c.settings().tools.frameStop}; };
+    CHECK((state() == std::pair{true, true}));               // 初めは、動きが終わると止まる
+    c.onToolKey(MenuKey::Right, g.m, &g.m); CHECK((state() == std::pair{true, false}));
+    auto ini = c.takeToolIni();
+    CHECK(ini.size() == 1 && ini[0].section == "tools" && ini[0].key == "frame_stop" && ini[0].value == "false");
+    c.onToolKey(MenuKey::Right, g.m, &g.m); CHECK((state() == std::pair{false, false}) && c.takeToolIni().empty());
+    c.onToolKey(MenuKey::Enter, g.m, &g.m); CHECK((state() == std::pair{true, true}) && c.takeToolIni().size() == 1);
+    c.onToolKey(MenuKey::Left, g.m, &g.m); CHECK((state() == std::pair{false, true}) && c.takeToolIni().empty());
+    c.onAction(Action::ToggleFrameMeter); CHECK((state() == std::pair{true, true}));   // F3 は入・切だけ
 }
 
 TEST(tools_hud_bgm_graphics) {

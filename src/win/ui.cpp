@@ -486,28 +486,44 @@ void drawJoins(Overlay& o, const std::vector<JoinLine>& lines, double now, int w
     o.setAlpha(1);
 }
 
-void drawFrameMeter(Overlay& o, const FrameMeter& fm, int w, int h, float s) {
-    if (std::max(fm.row(0).size(), fm.row(1).size()) == 0) return;
-    const float cell = std::max(2.f, std::floor(std::min(8.f * s, (w * 0.8f) / 120.f)));
-    const float rowH = 13.f * s, invH = 3.f * s, gap = 4.f * s, label = 32.f * s, pad = 7.f * s;
-    const float total = cell * 120.f;
+void drawFrameMeter(Overlay& o, const MeterView& v, int w, int h, float s) {
+    constexpr int N = MeterView::kCells;
+    if (!v.ready) return;
+    const float cell = std::max(2.f, std::floor(std::min(8.f * s, (w * 0.8f) / N)));
+    const float rowH = std::round(16.f * s), invH = std::max(1.f, std::round(3.f * s)), gap = 4.f * s, label = 32.f * s, pad = 7.f * s;
+    const float total = cell * N;
     const float x0 = std::round((w - total) / 2.f);
     const float bodyH = (rowH + invH + gap) * 2.f;
     float y = std::round(h - bodyH - 18.f * s);
     const float l = x0 - label, t = y - pad, r = x0 + total + pad, b = y + bodyH + pad - gap;
     o.round(l, t, r, b, 7 * s, kBgPanel);
+    if (v.fixed)  // 10 フレームごとの目盛り
+        for (int i = 10; i < N; i += 10) o.fill(x0 + i * cell - 1, t + 2 * s, x0 + i * cell, b - 2 * s, 0x48FFFFFF);
     for (int p = 0; p < 2; ++p) {
-        const auto& row = fm.row(p);
-        const auto& inv = fm.invulnRow(p);
-        o.text(p == 0 ? "1P" : "2P", l + label / 2, y + rowH / 2, 13 * s, true, p == 0 ? 0xFFFF7A7A : 0xFF7AB4FF, Align::Center);
-        const size_t off = 120 > row.size() ? 120 - row.size() : 0;
-        for (size_t i = 0; i < row.size() && i < 120; ++i) {
-            const float x = x0 + (off + i) * cell;
-            const DWORD c = kindColor(row[i]);
-            o.gradientV(x, y, x + cell - 1, y + rowH, c, darker(c));
-            if (i < inv.size() && inv[i])  // 白 = 全身無敵、紫 = 攻撃を受け止める、青 = 一部の攻撃だけ、水色 = 投げ無敵
-                o.fill(x, y + rowH + 1, x + cell - 1, y + rowH + 1 + invH, inv[i] & kInvAll ? 0xFFFFFFFF : inv[i] & kInvPoint ? 0xFFB070FF : inv[i] & kInvPart ? 0xFF6C9CFF : 0xFF40E0FF);
+        const float mid = y + rowH / 2;
+        o.text(p == 0 ? "1P" : "2P", l + label / 2, mid, 13 * s, true, p == 0 ? 0xFFFF7A7A : 0xFF7AB4FF, Align::Center);
+        for (int i = 0; i < N; ++i) {
+            const auto& c = v.cells[p][i];
+            const float x = x0 + i * cell;
+            o.setAlpha(!c.used ? 0.4f : c.old ? 0.3f : 1.f);
+            const DWORD k = kindColor(c.kind);
+            o.gradientV(x, y, x + cell - 1, y + rowH, k, darker(k));
+            if (c.used && c.inv)  // 白 = 全身無敵、紫 = 攻撃を受け止める、青 = 一部の攻撃だけ、水色 = 投げ無敵
+                o.fill(x, y + rowH + 1, x + cell - 1, y + rowH + 1 + invH, c.inv & kInvAll ? 0xFFFFFFFF : c.inv & kInvPoint ? 0xFFB070FF : c.inv & kInvPart ? 0xFF6C9CFF : 0xFF40E0FF);
         }
+        // 数字は、となりのマスに隠れないように、色を全部塗ってから書く
+        const float px = 13 * s;
+        for (int i = 0; i < N; ++i) {
+            const auto& c = v.cells[p][i];
+            if (c.count < 2) continue;  // 1 フレームだけの所は見れば分かる。書くと、となりの数字とつながって読めない
+            o.setAlpha(c.old ? 0.45f : 1.f);
+            const std::string n = std::to_string(c.count);
+            const float tw = o.measure(n, px, true), x1 = x0 + (i + 1) * cell - 1;
+            const float x = std::round(x1 - tw);
+            for (const auto& d : {std::pair{-1, 0}, {1, 0}, {0, -1}, {0, 1}}) o.text(n, x + d.first, mid + d.second, px, true, 0xE0101218);
+            o.text(n, x, mid, px, true, 0xFFFFFFFF);
+        }
+        o.setAlpha(1);
         y = std::round(y + rowH + invH + gap);
     }
     o.roundFrame(l, t, r, b, 7 * s, kBorder);
