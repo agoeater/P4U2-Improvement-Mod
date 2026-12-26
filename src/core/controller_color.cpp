@@ -435,7 +435,7 @@ void Controller::colorAct(Tool id, int dir, const IMemory& mem) {
     }
     const ColorPart part = colorPart();
     ColorTune t = book_.get(key).shown(part);
-    const int step = dir * (dir == 1 || dir == -1 ? 5 : 3);  // LB・RB は 30 ずつ
+    const int step = dir;  // 左右で 1、LB・RB で 10 ずつ
     if (id == Tool::ColorHue && !press) { t.hue += step; if (t.hue > 180) t.hue -= 360; if (t.hue <= -180) t.hue += 360; }
     else if (id == Tool::ColorSat && !press) t.sat = std::clamp(t.sat + step, -100, 100);
     else if (id == Tool::ColorVal && !press) t.val = std::clamp(t.val + step, -100, 100);

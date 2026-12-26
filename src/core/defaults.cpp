@@ -27,6 +27,7 @@ history_sec = 60
 data = $main+0x8E0E50
 session = $main+0x8E0E40
 match = $main+0x9153E0
+train_setting = $main+0xF9F740
 scene = $main+0xD0DE84
 flow_log = false
 ping = $main+0x1513514
@@ -42,6 +43,8 @@ hp = 0xBC4:i32
 actionable = 0x230C:u32&0x4000000
 hitstun = 0x3A8:u32&0x4
 blockstun = 0x22FC:u32&0x100
+state_name = 0x20E0:u8
+attack_ready = 0x230C:u32&0x10000000
 invuln = 0x22FC:u32&0x80000, 0x19C:u32&0x80000000, 0x3A8:u32&0x800
 invuln_throw = 0x231C:i32>0
 invuln_point = 0xB90:i32>0, 0xB94:u32&0x6
@@ -62,6 +65,36 @@ list = $main+0xE88ED0, 0
 count = 162
 active = 0x14:u32&0x1
 owner = 0x280:u64
+[object]
+is_char = 0x30:i32
+parent = 0x2A8:u64
+parent_center = 0x2D0:u64
+holder = 0x5D8:u64
+held = 0x3A8:u32&0x2000
+held_follow = 0x3A8:u32&0x40000000
+face_link = 0x2B0:u64
+scale_link = 0x2D8:u64
+rot_link = 0x298:u64
+scale_x = 0x3D8:i32
+scale_y = 0x3DC:i32
+rot = 0x3CC:i32
+box_link = 0x2E8:u64
+center_stand = 0x4970:i32
+center_crouch = 0x4974:i32
+center_low = 0x4978:i32
+center_air = 0x4974:i32
+center_near = 0x4970:i32
+air = 0x2300:u32&0x1000
+crouch = 0x22FC:u32&0x1
+low = 0x22FC:u32&0x4
+hit_state = 0x3A0:u32&0x100
+hit_on = 0x3A8:u32&0x200
+hit_off = 0x3A8:u32&0x4000480
+hits = 0x5F8:i32
+hits_max = 0x5FC:i32
+hurt_off = 0x3A8:u32&0x800
+hit_list = 0x588:u64
+tall = 0x19C:i32
 [push]
 width = 0x488:i32
 up = 0x48C:i32
@@ -247,6 +280,7 @@ const std::vector<Section>& sections() {
             {"card_skip", "false", N_("2 人部屋のプレイヤーマッチで、対戦カードを自動で飛ばすか（相手も同じ mod でオンにしているときだけ）")},
             {"input_delay", "-1", N_("2 人部屋のプレイヤーマッチの入力遅延（-1 = ゲームのまま、0〜6 フレーム）。相手も同じ mod で選んでいるときだけ使い、大きいほうの値を 2 人とも使います")},
             {"rematch", "false", N_("2 人部屋のプレイヤーマッチで、試合のあとに再戦を選べるようにするか（相手も同じ mod でオンにしているときだけ）。2 人とも選ぶと、準備完了とキャラ選択を自動で進めます")},
+            {"train_set", "false", N_("2 人部屋のオンラインのトレーニングで、キャラクター個別設定の値を選ぶか（相手も同じ mod でオンにしているときだけ）。値はゲーム中の画面（TAB）で選びます")},
             {"join_notice", "true", N_("プレイヤーマッチの対戦中に、誰かが部屋へ入ってきたら、名前と部屋主との ping を画面の上に数秒出すか（読むだけで、保存も送信もしません）")},
             {"room_mods", "true", N_("プレイヤーマッチの部屋で、同じ mod を入れている人を見分けて名前を出すか（部屋にいる人に短い合図を送り、相手からも見えます。名前は保存も送信もしません）")},
             {"graph", "true", N_("オンラインの対戦中、右下に ping とロールバックのグラフを出すか")},

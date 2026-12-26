@@ -44,6 +44,8 @@ public:
     bool open() const { return phase_ == Phase::Ask || phase_ == Phase::Wait; }  // 選ぶ画面を出している（ゲームへの入力は止める）
     int says() const { return says_; }                      // 相手に伝える値
     uint32_t press() const { return confirm_ ? press_ : 0; }  // 押していることにするボタン（ゲームの入力のビット。0 = 何も押さない）
+    // 本人の入力をゲームに渡さない（キャラ選択を進めている間。レバーに触れて別のキャラに決まらないように）
+    bool hold() const { return phase_ == Phase::Select && cover_ && confirm_; }
     bool cover() const { return cover_; }                   // 「再戦」の画面で覆う
     int stage() const { return phase_ == Phase::Agreed ? 0 : phase_ == Phase::Room ? 1 : phase_ == Phase::Ready ? 2 : 3; }  // 4 段階のどこか
     uint32_t confirm() const { return confirm_; }          // 決定ボタン（ゲームの入力のビット。設定で B か D）。読めないときは 0

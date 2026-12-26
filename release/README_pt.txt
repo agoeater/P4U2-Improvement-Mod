@@ -1,4 +1,4 @@
-﻿P4U2 Improvement Mod  v21
+﻿P4U2 Improvement Mod  v22
 Para a versão Steam de Persona 4 Arena Ultimax (não oficial)
 
 == Leia antes de usar ==
@@ -44,6 +44,8 @@ Essas teclas não chegam ao jogo (por padrão o jogo também usa TAB como START;
 - Ações do boneco: golpes ao levantar, após defender e após ser atingido, incluindo os Bursts
 - Exibição das hitboxes: em TAB > "Hitboxes", pressione Enter para mostrar ou ocultar, um a um, hurtboxes, caixas de ataque,
   caixas de colisão, alcance de agarrão, a cruz nos pés e cada lado (1P, 2P). Dá para mudar a borda e a opacidade.
+- Treinar atraso: em TAB > "Treinar atraso", os seus comandos no Modo Treino são atrasados de 1 a 6 quadros (o padrão online
+  é 3). Só funciona no Modo Treino.
 - Ferramentas: pausa e avanço de frame, estados salvos (4), salvar e editar gravações do boneco, voltar um replay e
   assumir o controle de qualquer ponto, esconder a barra de vida, música, editor de cores, botões, V-Sync,
   reiniciar o jogo
@@ -60,6 +62,7 @@ As imagens do menu HOME são criadas a partir dos arquivos do seu próprio jogo 
 - A pasta do jogo tem p4u2im_palettes, com uma pasta por personagem. Coloque ali os arquivos .p4pl.
 - Para usar: TAB > Cor > "Paleta" e escolha com esquerda/direita. Vale para o número de cor atual.
 - Para criar: mude as cores na mesma tela e escolha "Exportar". Sai um único arquivo .p4pl, que você pode compartilhar.
+  Esquerda/direita muda o valor da cor de 1 em 1, e LB/RB de 10 em 10. Segure para continuar mudando.
 - Arquivos .hpl também servem: nome_00.hpl é o personagem, _01 a Persona, _02 a _07 os efeitos.
 - Os .cfpl do BBCF não servem (personagens e ordem de cores diferentes).
 - Fora de uma partida, escolha antes o personagem e o número da cor. As cores também
@@ -82,12 +85,13 @@ As imagens do menu HOME são criadas a partir dos arquivos do seu próprio jogo 
 
 == Online ==
 Em partidas online, o mod muda só as cores que você vê e a música que você ouve. A duração da tela de versus, o atraso de
-entrada e a revanche automática só mudam se você ligar essas opções abaixo.
+entrada, a revanche automática e os valores do personagem no treino online só mudam se você ligar essas opções abaixo.
 - Compartilhar: com um adversário que tem o mesmo mod, vocês trocam as cores e a "Música online" escolhida no TAB. Se os
-  dois escolheram, toca a do jogador 1. Músicas que você não tem não tocam. No TAB, dá para deixar só cores ou desligar.
+  dois escolheram, toca a do jogador 1. A partir da v22, se os dois tiverem a v22, vão também as cores que você colocou
+  trocando arquivos do jogo. Músicas que você não tem não tocam. No TAB, dá para deixar só cores ou desligar.
 - Para isso, o mod envia ao adversário uma única mensagem curta dizendo que você usa o mod. O ID Steam dele serve só como
   endereço; o ID nunca é mostrado e o nome nunca é salvo. Com "Compartilhar" em Não e "Tela de versus" em Mostrar, "Atraso de entrada" no padrão
-  "Revanche" em Não usar e "Com este mod" desligado, nada é enviado.
+  "Revanche" em Não usar, "Treino: personagem" no padrão do jogo e "Com este mod" desligado, nada é enviado.
 - Tela de versus (desligado por padrão, experimental): escolha Pular no TAB para pular a tela automaticamente. Só funciona em
   partidas de jogadores com só duas pessoas na sala, quando o adversário também usa a v18 ou mais nova em Pular. Os dois
   avançam juntos quando ambos terminam de carregar.
@@ -100,9 +104,14 @@ entrada e a revanche automática só mudam se você ligar essas opções abaixo.
   Só funciona em partidas de jogadores com só duas pessoas na sala, quando o adversário também ligou a opção com a v20 ou mais
   nova. Se os dois escolherem "Sim", o mod passa a tela de resultado, marca "pronto" na sala e confirma o mesmo personagem e a
   mesma cor na seleção, atrás de uma tela "Revanche". Escolha "Sim, e salvar o replay" para guardar o replay (só "Sim" não
-  salva). Confirmar e Cancelar são os mesmos botões dos menus do jogo. Para assumir o controle, aperte Cancelar na sala, ou uma
-  direção ou qualquer botão que não seja Confirmar na seleção. Não funciona em partidas ranqueadas nem em salas com três ou mais
+  salva). Confirmar e Cancelar são os mesmos botões dos menus do jogo. Para assumir o controle, aperte Cancelar na sala ou na
+  seleção de personagens. Não funciona em partidas ranqueadas nem em salas com três ou mais
   pessoas.
+- Treino: personagem (no início, o padrão do jogo; experimental): ao ativar os ajustes por personagem no treino online, o jogo usa
+  valores fixos (por exemplo, 55 pontos para o Junpei). Em TAB > "Treino: personagem" você escolhe os valores do seu personagem.
+  Só funciona em partidas de jogadores com só duas pessoas na sala, quando o outro jogador também usa a v22 ou mais nova com
+  "Escolher valores" ligado. Ele escolhe os valores do personagem dele. Escolha antes da seleção de personagens e ative também os
+  ajustes por personagem nas opções de treino do jogo. Se não estiver valendo, o painel no alto à esquerda diz por quê.
 - Com este mod (ligado por padrão, experimental): nas salas de partida de jogadores, o painel no alto à esquerda (F1) e o TAB mostram
   os nomes de quem tem este mod. Para descobrir, o mod envia a todos na sala, inclusive espectadores, uma mensagem curta dizendo
   que você o usa; assim, eles também ficam sabendo. É preciso que tenham a v21 ou mais nova com a opção ligada (quem tem da v18 à

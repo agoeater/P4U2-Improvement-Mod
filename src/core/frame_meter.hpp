@@ -17,6 +17,9 @@ struct PlayerFrame {
     bool hitstun = false;
     bool blockstun = false;
     uint8_t invulnerable = 0;  // 無敵の種類（hitbox.hpp の kInvAll など）
+    bool dashing = false;      // 前ダッシュ中（止まる動きも含む）
+    bool dashReady = false;    // ダッシュ中で、もう技を出せる
+    std::optional<int64_t> hp; // 体力（減ったら、当たったとみなす）
 };
 
 struct MoveSummary {
@@ -56,7 +59,10 @@ private:
     std::optional<MoveSummary> last_[2];
     std::optional<int> advantage_;
     bool interaction_ = false;            // どちらかがのけぞり／ガード硬直になった
-    std::optional<uint64_t> freeAt_[2];   // 交戦後に動けるようになったフレーム
+    std::optional<uint64_t> freeAt_[2];   // 最後に当たったあと、初めて動けるようになったフレーム
+    std::optional<uint64_t> guardEnd_[2]; // ガード硬直が終わったフレーム（まだ動ける状態を見ていないあいだだけ）
+    bool stunned_[2] = {}, guarding_[2] = {}, hitting_[2] = {}, dashing_[2] = {};  // 1 つ前のフレーム
+    std::optional<int64_t> hp_[2];
 };
 
 // ダメージ表示（コンボダメージ・最後の一撃・最大コンボ）

@@ -255,6 +255,14 @@ int wmain(int argc, wchar_t** argv) {
     dc.hit.commands = {{"BURST", 1}};
     for (int i = 0; i < 15; ++i) dm.handle(MenuKey::Down, dc, on);
     shot(L"dummy_burst.bmp", [&](int w, int h) { common(w, h); UiAnim a; a.shown = 1; drawMenu(o, dm.window(dc, on), w, h, s, theme, a, 0.1f); });
+    {   // 個別設定の案内（文の長さの確かめ）
+        UiWindow tw = oc.panelWindow();
+        auto row = [&](UiRow::Kind k, const char* l, const char* v, const char* sb) { UiRow r; r.kind = k; r.label = tr(l); r.value = v ? tr(v) : ""; r.sub = sb ? tr(sb) : ""; r.tone = UiRow::Tone::Warn; tw.rows.push_back(r); };
+        row(UiRow::Kind::Stat, "個別設定", "通常", "ゲーム側の設定");
+        for (const char* t : {"選んだ値は、この試合では使われません。2 人ともオンにして、キャラ選択からやり直してください", "ゲームのトレーニング設定で「キャラクター個別設定」を有効にして、仕切り直してください",
+                              "変えた値は、次のキャラ選択から使います", "自分のキャラの値が選ばれていません。TAB の「トレーニングの個別設定」で選べます", "相手が、まだ値を選んでいません"}) row(UiRow::Kind::Text, t, nullptr, nullptr);
+        shot(L"train_hints.bmp", [&](int, int) { drawPanel(o, tw, 10 * s, 10 * s, s, theme); });
+    }
     shot(L"online_battle.bmp", [&](int w, int h) { drawPanel(o, oc.panelWindow(), 10 * s, 10 * s, s, theme); drawNetGraph(o, oc.net(), w, h, s); });
     shot(L"room_mods.bmp", [&](int, int) {
         UiWindow q;
@@ -437,7 +445,24 @@ int wmain(int argc, wchar_t** argv) {
         mc.setUpdate(UpdateStage::Found, up);
         mc.onToolAction(Action::ToggleTools, t, &t);
         menuPage(L"anywhere.bmp");
-        for (int i = 0; i < 10; ++i) {
+        // 個別設定（練習）
+        auto goTo = [&](const char* label) { for (int i = 0; i < 40; ++i) { for (auto& r : mc.toolsWindow().rows) if (r.selected && r.label == tr(label)) return; mc.onToolKey(MenuKey::Down, t, &t); } };
+        goTo("トレーニングの個別設定");
+        mc.onToolKey(MenuKey::Right, t, &t);
+        menuPage(L"train_row.bmp");
+        mc.onToolKey(MenuKey::Enter, t, &t);
+        goTo("キャラクター");
+        for (int i = 0; i < 3; ++i) mc.onToolKey(MenuKey::Right, t, &t);
+        goTo("初期アイテム 1");
+        for (int i = 0; i < 7; ++i) mc.onToolKey(MenuKey::Right, t, &t);
+        menuPage(L"train_teddie.bmp");
+        goTo("キャラクター");
+        for (int i = 0; i < 5; ++i) mc.onToolKey(MenuKey::Right, t, &t);
+        goTo("得点");
+        for (int i = 0; i < 3; ++i) mc.onToolKey(MenuKey::K9, t, &t);
+        menuPage(L"train.bmp");
+        mc.onToolKey(MenuKey::Backspace, t, &t);
+        for (int i = 0; i < 40; ++i) {
             bool at = false;
             for (auto& r : mc.toolsWindow().rows) at = at || (r.selected && r.label == tr("カラー"));
             if (at) break;

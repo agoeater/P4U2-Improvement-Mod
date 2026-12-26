@@ -14,6 +14,11 @@
 //   7 Delay   u8 試合の札、u8 選んだ入力遅延（0 = ゲームのまま、7 = 0 フレーム）、u8 u8 相手から届いている同じ 2 つ（v20 から。net_delay.hpp）
 //   8 Round   u8 試合の札、u8 何ラウンド目か、u8 そのラウンドで使った入力遅延
 //   9 Rematch u8 再戦を 0 使わない / 1 使う / 2 する / 3 しない（v20 から。rematch.hpp）
+//  10 Train   u8 試合の札、u8 x 26 自分のキャラの個別設定の値（255 = ゲームのまま）、u8 u32 相手から届いている札と値のハッシュ（v22 から。train_set.hpp）
+//  11 TrainState u8 試合の札、u32 2 人の値を合わせたハッシュ、u8 0 まだ / 1 決まった / 2 使っている / 3 使えなかった
+//  12 Sums    u8 キャラ、u8 カラー、u32 x 8 今の色の表のハッシュ（0 = 無い。v22 から）
+//  13 Want    u8 キャラ、u8 カラー、u16 届いたハッシュが自分のゲームの色と違う表。相手は、その表も Look と Palette で送る
+//             （mod の外でファイルを差し替えて付けた色も、これで届く）
 #pragma once
 #include <array>
 #include <cstdint>
@@ -39,11 +44,41 @@ struct ShareLook {
     bool operator==(const ShareLook& o) const { return chara == o.chara && color == o.color && pal == o.pal; }
 };
 
+// 色の表が同じかどうかを、表そのものを送らずに比べるためのもの
+struct LookSums {
+    int chara = -1, color = -1;
+    std::array<uint32_t, kPaletteSlots> sum{};  // 0 = 分からない
+    bool operator==(const LookSums& o) const { return chara == o.chara && color == o.color && sum == o.sum; }
+};
+struct LookWant {
+    int chara = -1, color = -1;
+    uint16_t mask = 0;
+    bool operator==(const LookWant& o) const { return chara == o.chara && color == o.color && mask == o.mask; }
+};
+uint32_t paletteSum(const PaletteColors& c);
+
 struct DelayNote {
     uint8_t nonce = 0, want = 0, seenNonce = 0, seenWant = 0;
     bool operator==(const DelayNote& o) const { return nonce == o.nonce && want == o.want && seenNonce == o.seenNonce && seenWant == o.seenWant; }
 };
 struct DelayRound { uint8_t nonce = 0, round = 0, value = 0; };
+
+constexpr size_t kTrainItems = 26;
+using TrainValues = std::array<uint8_t, kTrainItems>;
+struct TrainNote {
+    uint8_t nonce = 0;                 // 0 = オンにしていない
+    TrainValues values{};
+    uint8_t seenNonce = 0;
+    uint32_t seenHash = 0;
+    bool operator==(const TrainNote& o) const { return nonce == o.nonce && values == o.values && seenNonce == o.seenNonce && seenHash == o.seenHash; }
+};
+enum class TrainState : uint8_t { None, Agreed, Used, Unused };
+struct TrainStateNote {
+    uint8_t nonce = 0;
+    uint32_t hash = 0;
+    TrainState state = TrainState::None;
+    bool operator==(const TrainStateNote& o) const { return nonce == o.nonce && hash == o.hash && state == o.state; }
+};
 
 class Share {
 public:
@@ -53,6 +88,10 @@ public:
     bool connected() const { return modded_; }                     // 相手も mod を入れている
     const ShareLook* peerLook() const { return look_ ? &*look_ : nullptr; }
     int peerBgm() const { return bgm_; }
+    void setSums(const LookSums& s) { sums_ = s; }                 // 自分の今の色の表。変わったときだけ、次の tick で送る
+    void setWant(const LookWant& w) { want_ = w; }                 // 相手の色のうち、自分のゲームには無い表
+    const std::optional<LookSums>& peerSums() const { return peerSums_; }
+    const std::optional<LookWant>& peerWant() const { return peerWant_; }
     int peerCard() const { return card_; }
     int cardSent() const { return cardSent_; }                     // 相手に送り終えた自分の Card
     int peerRematch() const { return rematch_; }
@@ -62,6 +101,11 @@ public:
     void postDelayRound(const DelayRound& r);
     std::optional<DelayNote> takeDelay();
     std::optional<DelayRound> takeDelayRound();
+    // 個別設定の約束
+    void postTrain(const TrainNote& n);
+    void postTrainState(const TrainStateNote& s);
+    std::optional<TrainNote> takeTrain();
+    std::optional<TrainStateNote> takeTrainState();
 
 private:
     void handle(const std::string& b, double now);
@@ -71,10 +115,15 @@ private:
     double nextHello_ = -1e9, nextWelcome_ = -1e9, nextLook_ = -1e9, nextPiece_ = -1e9, nextCard_ = -1e9, nextRematch_ = -1e9;
     uint16_t serial_ = 0;
     std::optional<ShareLook> sending_, look_, coming_;
-    int nextSlot_ = kPaletteSlots, delays_ = 0;
+    std::optional<LookSums> sums_, sumsSent_, peerSums_;
+    std::optional<LookWant> want_, wantSent_, peerWant_;
+    int extras_ = 0;
+    int nextSlot_ = kPaletteSlots, delays_ = 0, trains_ = 0;
     std::deque<std::string> out_;
     std::deque<DelayNote> notes_;
     std::deque<DelayRound> rounds_;
+    std::deque<TrainNote> trainNotes_;
+    std::deque<TrainStateNote> trainStates_;
     uint16_t comingSerial_ = 0, comingMask_ = 0;
 };
 

@@ -9,7 +9,8 @@ FrameMeter::FrameMeter(size_t capacity) : cap_(capacity < 10 ? 10 : capacity) {}
 void FrameMeter::clear() {
     frame_ = 0;
     for (int p = 0; p < 2; ++p) {
-        rows_[p].clear(); inv_[p].clear(); seg_[p] = Seg{}; last_[p].reset(); freeAt_[p].reset();
+        rows_[p].clear(); inv_[p].clear(); seg_[p] = Seg{}; last_[p].reset(); freeAt_[p].reset(); guardEnd_[p].reset(); hp_[p].reset();
+        stunned_[p] = guarding_[p] = hitting_[p] = dashing_[p] = false;
     }
     advantage_.reset();
     interaction_ = false;
@@ -65,19 +66,38 @@ void FrameMeter::step(int p, const PlayerFrame& f) {
 
 void FrameMeter::push(const PlayerFrame& p1, const PlayerFrame& p2) {
     const PlayerFrame* f[2] = {&p1, &p2};
-    const bool stunned[2] = {p1.hitstun || p1.blockstun, p2.hitstun || p2.blockstun};
-    const bool free[2] = {!stunned[0] && p1.actionable && !p1.hitboxActive,
-                          !stunned[1] && p2.actionable && !p2.hitboxActive};
-
-    if ((stunned[0] || stunned[1]) && !interaction_) {
-        interaction_ = true;
-        for (int p = 0; p < 2; ++p) freeAt_[p] = free[p] ? std::optional<uint64_t>(frame_) : std::nullopt;
+    bool stunned[2], free[2];
+    for (int p = 0; p < 2; ++p) {
+        stunned[p] = f[p]->hitstun || f[p]->blockstun;
+        // ダッシュ（ダッシュキャンセルも）: 止まるのを待たなくても、技を出せるようになったら動ける。
+        // その印が付くフレームで技を出すと印は見えないので、ダッシュからほかの動きに変わったことでも分かる
+        const bool dash = f[p]->dashing ? f[p]->dashReady : dashing_[p];
+        free[p] = !stunned[p] && (f[p]->actionable || dash);  // ペルソナや飛び道具の判定が残っていても、本人が動けるなら動ける
+    }
+    for (int p = 0; p < 2; ++p) {
+        const int foe = 1 - p;
+        // 当たった・ガードした: 新しくのけぞった、体力が減った、のけぞり中に次の攻撃判定が出た
+        const bool hurt = f[p]->hp && hp_[p] && *f[p]->hp < *hp_[p];
+        const bool contact = stunned[p] && (!stunned_[p] || hurt || (f[foe]->hitboxActive && !hitting_[foe]));
+        if (contact) { interaction_ = true; freeAt_[0].reset(); freeAt_[1].reset(); guardEnd_[foe].reset(); }
+        if (stunned[p]) guardEnd_[p].reset();
+        else if (stunned_[p] && guarding_[p]) guardEnd_[p] = frame_;
     }
     if (interaction_) {
         for (int p = 0; p < 2; ++p) {
             if (stunned[p]) freeAt_[p].reset();
             else if (free[p] && !freeAt_[p]) freeAt_[p] = frame_;
+            // ガードのあと、動ける状態をはさまずに反撃した: 反撃を出せた＝ガード硬直が終わったときに動けた
+            else if (!freeAt_[p] && guardEnd_[p] && f[p]->hitboxActive) freeAt_[p] = guardEnd_[p];
         }
+    }
+    for (int p = 0; p < 2; ++p) {
+        if (free[p]) guardEnd_[p].reset();
+        stunned_[p] = stunned[p];
+        guarding_[p] = f[p]->blockstun && !f[p]->hitstun;
+        hitting_[p] = f[p]->hitboxActive;
+        dashing_[p] = f[p]->dashing;
+        hp_[p] = f[p]->hp;
     }
     for (int p = 0; p < 2; ++p) step(p, *f[p]);
 

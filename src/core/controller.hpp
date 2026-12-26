@@ -50,6 +50,7 @@ struct ToolsConfig {
     std::vector<int> bgmOwned;  // 持っている曲（キャラ選択で見えた一覧。mod が書く）
     std::string trainBgm;       // トレーニングで鳴らす、取り込んだ曲の名前（空 = ゲームの曲。mod が書く）
     AddrExpr hudFlag;         // 体力ゲージなどを出さない印（i32 の 1 のビット）
+    int practiceDelay = 0;    // トレーニングで付ける入力遅延（フレーム）
     uint32_t pads[kPadActions] = {};  // アケコン・パッドの割り当て（ゲームの入力のビットの組み合わせ。0 = なし）
     static ToolsConfig fromIni(const Ini& ini, std::vector<std::string>* warnings);
 };
@@ -124,6 +125,8 @@ public:
     const SceneControl& scene() const { return scene_; }
     // ゲームのフレームが止まっている（＝ポーズ中とみなす）
     bool gameFrozen() const { return stillTicks_ >= 20; }
+    // トレーニングで付ける入力遅延。試合が動いているときだけ（ゲームや mod のメニューの操作は遅らせない）
+    int practiceDelay() const { return perm_.trainingWrites && perm_.category == ModeCategory::Training && inMatch_ && s_.tools.enabled && !anyMenuOpen() && (!gameFrozen() || paused_) ? s_.tools.practiceDelay : 0; }
     void onCharKey(MenuKey k, const IMemory& mem, IMemoryWriter* writer);
     void toggleCharMenu(const IMemory& mem);
     // パッドの SELECT: 閉じていれば最後に使ったメニューを開き、開いていれば次のメニューに切り替える
@@ -192,6 +195,8 @@ public:
     void setShareTransport(ShareTransport* t) { shareNet_ = t; }
     const Share& share() const { return share_; }
     const NetDelay& netDelay() const { return delay_; }
+    const p4im::TrainSet& trainSet() const { return train_; }
+    void setTrainHook(bool hooked, TrainAsked asked) { trainHooked_ = hooked; trainAsked_ = asked; }  // 差し込みの様子（tick の前に）
     // 対戦中の入室のお知らせ。名前は Windows 側が Steam から取り出す
     void setNameOf(JoinNotice::NameOf f) { mods_.setNameOf(f); joins_.setNameOf(std::move(f)); }
     const JoinNotice& joins() const { return joins_; }
@@ -290,10 +295,11 @@ private:
 
     // ツール
     enum class Tool {
-        None, Pause, Step, StateSlot, StateSave, StateLoad, RecSlot, RecSave, RecFile, RecLoad, RecMirror, RecEdit,
+        None, Pause, Step, PracticeDelay, StateSlot, StateSave, StateLoad, RecSlot, RecSave, RecFile, RecLoad, RecMirror, RecEdit,
         ShowHit, HitAll, HitHurt, HitHit, HitPush, HitThrow, HitOrigin, HitSide1, HitSide2, HitLine, HitFill, ShowMeter, ShowDamage, ShowInput,
         ReplaySeek, ReplaySide, ReplayTake, ReplayRetry, Bgm, Hud, ColorPage, Vsync,
-        ColorTarget, ColorChara, ColorNo, ColorBody, ColorFile, ColorPartRow, ColorOne, ColorHue, ColorSat, ColorVal, ColorPartReset, ColorReset, ColorSave, ColorUse, ColorOnline, ShareMode, CardSkip, InputDelay, Rematch, JoinNotice, RoomMods, OnlineBgm, MusicAdd, PadSwap, PadPage, Language, Update, Restart, Pad0, Pad1, Pad2, Pad3, PadBack,
+        ColorTarget, ColorChara, ColorNo, ColorBody, ColorFile, ColorPartRow, ColorOne, ColorHue, ColorSat, ColorVal, ColorPartReset, ColorReset, ColorSave, ColorUse, ColorOnline, ShareMode, CardSkip, InputDelay, Rematch, Train, TrainOn, TrainChara, TrainReset,  JoinNotice, RoomMods, OnlineBgm, MusicAdd, PadSwap, PadPage, Language, Update, Restart, Pad0, Pad1, Pad2, Pad3, PadBack,
+        TrainItem0,  // ここから kTrainItems 個は、個別設定の項目
     };
     struct ToolRow { Tool id; UiRow row; };
     std::vector<ToolRow> toolRows() const;
@@ -362,6 +368,15 @@ private:
     ShareTransport* shareNet_ = nullptr;
     Share share_;
     NetDelay delay_;
+    p4im::TrainSet train_;
+    bool trainHooked_ = false, trainPage_ = false;
+    TrainAsked trainAsked_ = TrainAsked::No;
+    int trainRow_ = 0, trainChara_ = 0;  // trainChara_ = trainCharas() の何番目か
+    std::string trainStatus() const;
+    int trainTicks_ = 0;                    // オンラインのトレーニングが始まってからのフレーム数
+    bool trainGameOff_ = false;             // ゲームの「キャラクター個別設定」が通常のまま
+    std::vector<const char*> trainHints_;   // 値が効いていないときに、次にすることの案内（訳を引くキー）
+    void tickTrainHints(const IMemory& mem, int scene);
     JoinNotice joins_;
     p4im::RoomMods mods_;
     ShareTransport* roomNet_ = nullptr;
@@ -386,6 +401,7 @@ private:
     int peerShown_ = 0, peerBlocked_ = 0;   // 相手から届いた色の表のうち、画面に付いた数と、同期の範囲の中などで書かなかった数
     void tickShare(const IMemory& mem, double now, IMemoryWriter* writer);
     void tickOnlineBgm(double now);
+    void tickLookSums(const IMemory& mem, int side);  // mod の外で付けた色を見つけて、送り合う
     ShareLook lookOf(const IMemory& mem, int side) const;
     const ShareLook* peerLook(const ColorPlace& p, int side) const;  // その側に付ける、相手から届いたカラー
     PaletteLibrary palettes_;

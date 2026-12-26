@@ -23,6 +23,7 @@
 #include "pad.hpp"
 #include "restart.hpp"
 #include "room_ready.hpp"
+#include "train_hook.hpp"
 #include "updater.hpp"
 #include "ui.hpp"
 #include "../core/defaults.hpp"
@@ -68,10 +69,13 @@ struct Mod::Impl {
     LARGE_INTEGER freq{}, start{};
     int warningCount = 0;
     uint32_t padPrev = 0;
+    int arrowRepeat = 0;
     bool ignoreGamePad = false;  // XInput のパッドはゲーム側の入力にも出るので、二重に数えない
     bool gamePadTried = false, threadLogged = false;
     int padRepeat = 0;
     int skippedLogged = 0, onlineSkipLogged = 0, delayRoundLogged = 0, joinLogged = 0, rematchLogged = 0;
+    TrainHook trainHook;
+    int trainLogged = 0;
     int roomModsLogged = 0;
     std::atomic<DWORD> drawThread{0};  // 描画のスレッド
     std::atomic<bool> cutinSkipLogged{false};
@@ -332,6 +336,8 @@ struct Mod::Impl {
         setInputSink(sink ? reinterpret_cast<uint16_t*>(static_cast<uintptr_t>(*sink)) : nullptr);
         // 再戦。準備完了はゲームの関数で、結果の画面とキャラ選択は決定ボタンで進める
         setAutoPress(ctl->rematch().press());
+        setPadHold(ctl->rematch().hold());
+        setInputDelay(ctl->practiceDelay());
         if (ctl->takeRoomReady()) {
             const bool ok = gamePadThread() == GetCurrentThreadId() && pickRoomReady();
             Log::line(ok ? tr("再戦: 準備完了を選びました") : tr("再戦: 準備完了を選べませんでした。手で選んでください"));
@@ -365,6 +371,15 @@ struct Mod::Impl {
         if (const int n = ctl->roomMods().found(); n != roomModsLogged) {  // 名前は書かない
             if (n > roomModsLogged) Log::line(tr("部屋で、同じ mod を入れている人を見つけました"));
             roomModsLogged = n;
+        }
+        const auto& ts = ctl->trainSet();
+        trainHook.apply(ts.out());
+        if (const int st = ts.failed() ? 4 : ts.used() ? 3 : ts.out().hook && trainHook.asked() == TrainAsked::Game ? 5 : ts.agreed() ? 2 : ts.out().hook ? 1 : 0; st != trainLogged) {
+            trainLogged = st;
+            static const char* const text[] = {nullptr, N_("個別設定: 相手もオンです"), N_("個別設定: 相手と値が決まりました"), N_("個別設定: 選んだ値を使い始めました"),
+                                               N_("個別設定: 相手とそろわなかったので、ゲームの値に戻しました"), N_("個別設定: 間に合わなかったので、この試合はゲームの値を使います")};
+            if (text[st]) Log::line(tr(text[st]));
+            if (st && ts.out().hook && !trainHook.hooked()) Log::line(tr("個別設定: ゲームに差し込めませんでした"));
         }
         if (dl.failed() != delayFailLogged) {
             delayFailLogged = dl.failed();
@@ -689,9 +704,18 @@ void Mod::onPresent(IDirect3DDevice9* dev) {
         return;
     }
 
-    for (int id : d.keys.poll()) {
+    const auto fired = d.keys.poll();
+    // メニューの左右は、押し続けたら連続で動かす（1 ずつ変える値のため。パッドと同じ間隔）
+    const bool left = d.keys.held(kArrowBase + 2), right = d.keys.held(kArrowBase + 3);
+    d.arrowRepeat = left != right && d.ctl->anyMenuOpen() && !d.picker.open() ? d.arrowRepeat + 1 : 0;
+    if (d.arrowRepeat > 21 && d.arrowRepeat % 5 == 0) d.menuKey(left ? MenuKey::Left : MenuKey::Right);
+    for (int id : fired) {
         if (d.picker.open()) continue;  // 選ぶ画面で打った文字で動かさない（押している印だけ進める）
         if (id == kReload) {
+            if (d.ctl->trainSet().used()) {  // 読み直すと約束を忘れ、相手と食い違う
+                Log::line(tr("個別設定を使っている間は、設定を読み直せません"));
+                continue;
+            }
             d.ctl->releaseDummy(d.mem, &d.writer);
             d.ctl->releasePause(d.mem, &d.writer);
             d.ctl->releaseHud(d.mem, &d.writer);
@@ -739,10 +763,12 @@ void Mod::onPresent(IDirect3DDevice9* dev) {
     int w = 0, h = 0;
     if (!d.overlay.begin(&w, &h)) {
         // 描けないフレームでも記録は続ける（画面の大きさは前の値で十分）
+        d.ctl->setTrainHook(d.trainHook.hooked(), d.trainHook.asked());
         d.ctl->tick(d.mem, d.now(), 1920, 1080, &d.writer);
         d.afterTick();
         return;
     }
+    d.ctl->setTrainHook(d.trainHook.hooked(), d.trainHook.asked());
     d.ctl->tick(d.mem, d.now(), w, h, &d.writer);
     d.afterTick();
     d.draw(w, h);

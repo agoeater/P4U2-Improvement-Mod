@@ -25,14 +25,18 @@ Code: [src/win/steam_net.cpp](src/win/steam_net.cpp) (sending and receiving), [s
 - When a match starts, it sends the opponent an 8-byte "I have this mod" message. If they don't have the mod, nothing
   else is sent.
 - If they do, both sides exchange the character and color number, any changed color tables, and the number of the
-  chosen in-game song. Your own music files and their names are never sent.
+  chosen in-game song. From v22 on, they also exchange one checksum for each of the eight color tables in use, and send the
+  tables that the other side doesn't have. This is how colors added by replacing game files are shared: only the colors are
+  sent, never the files. Your own music files and their names are never sent.
 - If you turned on skipping the versus screen (`card_skip` under `[online]`, off by default), it also sends one small
   number: whether you want to skip, and whether your game has finished loading.
 - The same goes for the input delay (`input_delay`, game default at first) and rematches (`rematch`, off by default): the
   frames you picked and whether they are in use, and your answer to "Rematch?", are sent as small numbers.
+- If you turned on choosing character values for online training (`train_set`, off by default), the values you picked for your
+  characters and whether they are in use are sent as small numbers too.
 - The opponent's Steam ID is read from the game and used only as the address. It is not shown, logged or saved.
 - It is **on by default**. To turn it off, use `TAB` > "Sharing", or set `share = off` under `[online]` in `p4u2im.ini`.
-  With sharing, the versus screen skip, the input delay and rematches all off, none of these messages are sent or read.
+  With sharing, the versus screen skip, the input delay, rematches and the character values all off, none of these messages are sent or read.
   The room message below has its own switch.
 
 How received messages are handled:
@@ -41,7 +45,7 @@ How received messages are handled:
 - Messages over 2,048 bytes, with the wrong header or version, or with a length that doesn't match are ignored.
   At most 2,000 messages are handled per match.
 - Character, color and table numbers are range-checked before use.
-- The content is only ever used as colors, as a song number, or as the versus screen, input delay and rematch signals. It is
+- The content is only ever used as colors, as a song number, or as the versus screen, input delay, rematch and character value signals. It is
   never used as code, text or a file path. Colors and signals are not written to disk; the log only notes things like the
   character and color number, the song and the agreed delay. A song you don't own is not played.
 
@@ -120,7 +124,8 @@ Code: `src/win/mod.cpp`, `src/win/log.cpp`, `src/win/preview_build.cpp`, `src/co
 ## Game memory and hooks
 
 - Function pointers are replaced in the Direct3D 9 tables (to draw, and to color the cut-ins), the game's import of `XInputGetState`, and four of
-  the game's own input tables (to use the menus with a pad or stick). Code: `src/win/hooks.cpp`, `src/win/pad.cpp`.
+  the game's own input tables (to use the menus with a pad or stick, and to delay your inputs with "Practice delay", which
+  works only in training). Code: `src/win/hooks.cpp`, `src/win/pad.cpp`, `src/core/input_delay.hpp`.
 - The game's program code is not patched. The function that writes to game memory refuses executable pages
   (`src/win/memory.cpp`).
 - For cut-ins, the mod changes the 256 colors in the small picture that the game hands to Direct3D while a match loads
@@ -136,6 +141,11 @@ Code: `src/win/mod.cpp`, `src/win/log.cpp`, `src/win/preview_build.cpp`, `src/co
   - **Rematch** calls the game's own function for choosing "Ready" in the room (`src/win/room_ready.cpp`), and presses
     Confirm or a direction for you on the results screen and in character select (`src/core/rematch.cpp`). It never
     presses anything during a match.
+  - **Character values in online training** replaces two more pointers, in the tables of functions that the game uses for its
+    characters, so that the mod can answer when the game asks for these values. For each one, it makes that small piece of memory
+    writable for a moment and restores the protection right after. The pointers are put back when the feature is no longer in
+    use. It answers only in online training, with the values both players agreed on
+    (`src/win/train_hook.cpp`, `src/core/train_set.cpp`).
 - A gate decides what is allowed in each mode. If the mode can't be read or isn't on the list, features that affect a
   match stay off (`src/core/mode_gate.cpp`). In online matches, colors are written only after checking that the color
   data is outside the memory the game synchronizes between players (`outsideSync` in `src/core/controller_color.cpp`).
@@ -166,10 +176,10 @@ If you'd rather not run it, copy `d3d9.dll` by hand.
 ## Checking it yourself
 
 - **The safest way is to build it from this source** (see [README.md](README.md#build-it-yourself)) and use your own `d3d9.dll`.
-- To check the release file: the `d3d9.dll` in the v21 release was compared with one built from this source using MSVC
-  19.44.35230. Only 16 of its 1,537,536 bytes differed: two compiler-made names that depend on the folder the source is in,
-  and the build time stored in the file. SHA-256 of the `d3d9.dll` in v21 (the same file is in the zip and on its own):
-  `2a3e40a70266924b5201dbaf35cfd3bda399c2905f3f76ebbe4e15e33ad5c731`
+- To check the release file: the `d3d9.dll` in the v22 release was compared with one built from this source using MSVC
+  19.44.35230. Only 16 of its 1,610,240 bytes differed: two compiler-made names that depend on the folder the source is in,
+  and the build time stored in the file. SHA-256 of the `d3d9.dll` in v22 (the same file is in the zip and on its own):
+  `0c92894f286a1c06f09508a62b3db12409fc47ae9197e7924bae87d24c3ef96d`
 - To list every place that sends data, starts a program, loads a DLL or writes a file:
 
 ```sh

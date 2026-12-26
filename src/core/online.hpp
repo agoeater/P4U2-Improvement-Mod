@@ -9,6 +9,7 @@
 
 #include "config.hpp"
 #include "net_meter.hpp"
+#include "train_set.hpp"
 #include "ui_model.hpp"
 
 namespace p4im {
@@ -40,6 +41,7 @@ struct OnlineConfig {
     AddrExpr data;     // 自分の戦績
     AddrExpr session;  // 部屋の情報（自分と相手の番号・段位など）
     AddrExpr match;    // 対戦の状態
+    AddrExpr trainSetting;  // オンラインのトレーニングの「キャラクター個別設定」（0 通常、1 有効、2 1P だけ、3 2P だけ）
     AddrExpr ping;     // ゲームが 3 秒ごとに更新する ping とロールバック
     AddrExpr pending;  // 相手の入力がまだ届いていないフレームの一覧（ロールバックの量を毎フレーム数える）
     bool log = true;   // 試合ごとの記録を残すか（書くのは Windows 側）
@@ -50,6 +52,8 @@ struct OnlineConfig {
     bool cardSkip = false;  // 対戦カードを飛ばすか。2 人部屋のプレイヤーマッチで、相手も同じ mod でオンにしているときだけ
     int inputDelay = 0;     // 入力遅延（0 = ゲームのまま、7 = 0 フレーム）。使う条件と持ち方は net_delay.hpp
     bool rematch = false;   // 試合のあとに再戦を選べるようにするか。使う条件は rematch.hpp
+    bool trainSet = false;  // オンラインのトレーニングの個別設定の値を選ぶか。使う条件は train_set.hpp
+    TrainValues trainValues = trainNone();
     bool joinNotice = true;  // 対戦中に誰かが部屋へ入ってきたら知らせるか（プレイヤーマッチだけ。join_notice.hpp）
     bool roomMods = true;    // 部屋で、同じ mod を入れている人を見分けるか（プレイヤーマッチだけ。room_mods.hpp）
     int bgm = -1;      // オンラインの対戦で鳴らす曲（-1 = ゲームのまま）
@@ -105,6 +109,7 @@ public:
 
     bool battle() const { return battle_; }         // オンラインの対戦中（観戦は含まない）
     bool duel() const { return battle_ && duel_; }  // 2 人だけの部屋のプレイヤーマッチ
+    bool training() const { return battle_ && training_; }  // オンラインのトレーニング
     bool playerMatch() const { return battle_ && player_; }  // プレイヤーマッチの対戦中
     bool connected() const { return connected_; }   // 観戦も含む。安全ゲートの「オンラインの証拠」に使う
     bool loaded() const { return !data_.empty(); }  // 自分の戦績が読めている
@@ -124,7 +129,7 @@ private:
     std::string clock_;
     Link link_;
     bool wantLink_ = false;
-    bool battle_ = false, connected_ = false, ranked_ = false, player_ = false, duel_ = false;
+    bool battle_ = false, connected_ = false, ranked_ = false, player_ = false, duel_ = false, training_ = false;
     bool fought_ = false;               // 前の記録のあとに対戦した（読み込みなどで値が変わっただけのときは記録しない）
     int result_ = -1;                   // 今（直前）の試合の結果。0 = 勝ち、1 = 負け、2 = ほか
     Player opp_;                        // 今（直前）の相手

@@ -5,6 +5,7 @@
 #include <functional>
 
 #include "controller.hpp"
+#include "input_delay.hpp"
 #include "i18n.hpp"
 #include "version.hpp"
 
@@ -37,6 +38,7 @@ ToolsConfig ToolsConfig::fromIni(const Ini& ini, std::vector<std::string>* w) {
     addr("pad_slots", c.padSlots);
     addr("owner_side", c.ownerSide);
     addr("hud_flag", c.hudFlag);
+    c.practiceDelay = std::clamp(static_cast<int>(ini.getInt("tools", "practice_delay", 0)), 0, kPracticeDelayMax);
     c.bgmLive = ini.getBool("tools", "bgm_live", false);
     c.trainBgm = unescapeName(ini.get("tools", "training_bgm_file"));
     for (auto& t : splitList(ini.get("tools", "bgm_owned")))
@@ -267,7 +269,7 @@ void Controller::requestRestart(const IMemory& mem, IMemoryWriter* writer) {
 }
 
 void Controller::closeTools() {
-    toolsOpen_ = padPage_ = colorPage_ = hitPage_ = restartArmed_ = false;
+    toolsOpen_ = padPage_ = colorPage_ = hitPage_ = trainPage_ = restartArmed_ = false;
     padAssign_ = -1;
     editor_.cancel();
 }
@@ -332,12 +334,43 @@ std::vector<Controller::ToolRow> Controller::toolRows() const {
         field(Tool::HitFill, tr("塗りの濃さ"), std::to_string(c.fill) + "%", on);
         return out;
     }
+    if (trainPage_) {
+        onOff(Tool::TrainOn, tr("値を選ぶ"), s_.online.trainSet);
+        out.back().row.sub = trainStatus();
+        section(tr("自分のキャラの値"));
+        const auto& charas = trainCharas();
+        field(Tool::TrainChara, tr("キャラクター"), charaName(charas[static_cast<size_t>(trainChara_)]), true, std::to_string(trainChara_ + 1) + "/" + std::to_string(charas.size()));
+        for (int i = 0; i < static_cast<int>(kTrainItems); ++i) {
+            const auto& it = trainItems()[static_cast<size_t>(i)];
+            if (it.chara != charas[static_cast<size_t>(trainChara_)]) continue;
+            const uint8_t v = s_.online.trainValues[static_cast<size_t>(i)];
+            field(static_cast<Tool>(static_cast<int>(Tool::TrainItem0) + i), tr(it.name), v == kTrainGame ? tr("ゲームのまま") : trainLabel(i, v), true,
+                  v == kTrainGame ? trainLabel(i, it.game) : "").tone = v == kTrainGame ? Tone::Dim : Tone::Good;
+        }
+        UiRow b;
+        b.kind = Kind::Button;
+        b.label = tr("全部ゲームのままに戻す");
+        out.push_back({Tool::TrainReset, b});
+        for (const char* t : {N_("2 人だけの部屋で、2 人ともオンのときに使えます。自分のキャラの値は自分、相手のキャラの値は相手が選びます"),
+                              N_("ゲームのトレーニング設定で「キャラクター個別設定」も有効にしてください。変えた値は、次のキャラ選択から使います")}) {
+            UiRow n;
+            n.kind = Kind::Text;
+            n.tone = Tone::Dim;
+            n.label = tr(t);
+            out.push_back({Tool::None, n});
+        }
+        return out;
+    }
     const bool training = perm_.trainingWrites, rec = training && s_.dummy.recordData.valid;
     if (s_.tools.pauseFlag.valid && perm_.overlay) {
         section(tr("時間"));
         onOff(Tool::Pause, tr("一時停止"), paused_, timeAllowed());
         out.back().row.sub = pads(2);
         field(Tool::Step, tr("コマ送り"), tr("1F 進める"), timeAllowed(), pads(3));
+        if (perm_.category == ModeCategory::Training) {
+            const int d = s_.tools.practiceDelay;
+            field(Tool::PracticeDelay, tr("入力遅延の練習"), d ? std::to_string(d) + " F" : tr("なし"), training, tr("オンラインの標準は 3F")).tone = d ? Tone::Good : Tone::Dim;
+        }
     }
     if (perm_.replayWrites && s_.replay.configured()) {
         section(tr("リプレイ"));
@@ -382,6 +415,7 @@ std::vector<Controller::ToolRow> Controller::toolRows() const {
         delayRow.tone = want ? Tone::Good : Tone::Dim;
         delayRow.note = tr("目安: ping 60ms ごとに 1F");
         field(Tool::Rematch, tr("再戦"), s_.online.rematch ? tr("試合のあとに選ぶ") : tr("使わない"), true, share_.peerRematch() ? tr("相手もオンです") : tr("2 人ともオンのとき")).tone = s_.online.rematch ? Tone::Good : Tone::Dim;
+        field(Tool::Train, tr("トレーニングの個別設定"), s_.online.trainSet ? tr("値を選ぶ") : tr("ゲームのまま"), true, s_.online.trainSet ? trainStatus() : tr("決定で値を選ぶ")).tone = s_.online.trainSet ? Tone::Good : Tone::Dim;
         field(Tool::JoinNotice, tr("入室のお知らせ"), s_.online.joinNotice ? tr("出す") : tr("出さない"), true, tr("プレマの対戦中")).tone = s_.online.joinNotice ? Tone::Good : Tone::Dim;
         const std::string mods = roomModNames();
         field(Tool::RoomMods, tr("同じ mod の人"), s_.online.roomMods ? tr("出す") : tr("出さない"), true,
@@ -431,6 +465,13 @@ std::vector<Controller::ToolRow> Controller::toolRows() const {
     return out;
 }
 
+std::string Controller::trainStatus() const {
+    if (train_.failed()) return tr("そろわなかったので、ゲームのまま");
+    if (train_.used()) return tr("この試合で使っています");
+    if (train_.agreed()) return tr("相手と決まりました");
+    return train_.peerOn() ? tr("相手もオンです") : tr("2 人ともオンのとき");
+}
+
 static std::vector<size_t> selectable(size_t n, const std::function<bool(size_t)>& ok) {
     std::vector<size_t> v;
     for (size_t i = 0; i < n; ++i) if (ok(i)) v.push_back(i);
@@ -440,8 +481,8 @@ static std::vector<size_t> selectable(size_t n, const std::function<bool(size_t)
 UiWindow Controller::toolsWindow() const {
     if (editor_.open()) return editor_.window();
     UiWindow w;
-    w.title = padPage_ ? tr("ボタンの割り当て") : colorPage_ ? tr("カラー編集") : hitPage_ ? tr("判定") : tr("ツール");
-    w.caption = !toolMsg_.empty() || padPage_ || colorPage_ || hitPage_ ? toolMsg_ : "v" P4IM_VERSION;
+    w.title = padPage_ ? tr("ボタンの割り当て") : colorPage_ ? tr("カラー編集") : hitPage_ ? tr("判定") : trainPage_ ? tr("トレーニングの個別設定") : tr("ツール");
+    w.caption = !toolMsg_.empty() || padPage_ || colorPage_ || hitPage_ || trainPage_ ? toolMsg_ : "v" P4IM_VERSION;
     w.atRight = (colorPage_ && !padPage_ && !picking()) || hitPage_;  // キャラを見ながら変えられるように、右に寄せる
     if (colorPage_ && !padPage_ && picking()) {
         w.preview.chara = pickChara_;
@@ -452,12 +493,13 @@ UiWindow Controller::toolsWindow() const {
     }
     auto rows = toolRows();
     const auto sel = selectable(rows.size(), [&](size_t i) { return rows[i].id != Tool::None; });
-    const int at = std::clamp(padPage_ ? padRow_ : colorPage_ ? colorRow_ : hitPage_ ? hitRow_ : toolRow_, 0, static_cast<int>(sel.size()) - 1);
+    const int at = std::clamp(padPage_ ? padRow_ : colorPage_ ? colorRow_ : hitPage_ ? hitRow_ : trainPage_ ? trainRow_ : toolRow_, 0, static_cast<int>(sel.size()) - 1);
     if (!sel.empty()) rows[sel[static_cast<size_t>(at)]].row.selected = true;
     for (auto& r : rows) w.rows.push_back(std::move(r.row));
     if (padAssign_ >= 0) w.hints = {{tr("ボタン"), tr("同時に押して離す")}, {"Esc", tr("やめる")}};
     else if (padPage_) w.hints = {{"↑↓", tr("選ぶ")}, {"A / Enter", tr("登録する")}, {"←→", tr("消す")}, {"B / Esc", tr("戻る")}};
     else if (colorPage_) w.hints = {{"↑↓", tr("選ぶ")}, {"←→", tr("変える")}, {tr("LB・RB / 7・9"), tr("大きく変える")}, {"B / Esc", tr("戻る")}};
+    else if (trainPage_) w.hints = {{"↑↓", tr("選ぶ")}, {"←→", tr("変える")}, {tr("LB・RB / 7・9"), tr("大きく変える")}, {"B / Esc", tr("戻る")}};
     else if (hitPage_) w.hints = {{"↑↓", tr("選ぶ")}, {"←→", tr("変える")}, {"B / Esc", tr("戻る")}};
     else {
         w.hints = {{"↑↓", tr("選ぶ")}, {"←→", tr("変える")}, {"A / Enter", tr("決定")}, {"B / Esc", tr("閉じる")}};
@@ -484,7 +526,7 @@ void Controller::onToolKey(MenuKey k, const IMemory& mem, IMemoryWriter* writer)
     const auto sel = selectable(rows.size(), [&](size_t i) { return rows[i].id != Tool::None; });
     const int n = static_cast<int>(sel.size());
     if (n == 0) return;
-    int& row = padPage_ ? padRow_ : colorPage_ ? colorRow_ : hitPage_ ? hitRow_ : toolRow_;
+    int& row = padPage_ ? padRow_ : colorPage_ ? colorRow_ : hitPage_ ? hitRow_ : trainPage_ ? trainRow_ : toolRow_;
     row = std::clamp(row, 0, n - 1);
     const Tool id = rows[sel[static_cast<size_t>(row)]].id;
     const bool enabled = rows[sel[static_cast<size_t>(row)]].row.enabled;
@@ -496,6 +538,7 @@ void Controller::onToolKey(MenuKey k, const IMemory& mem, IMemoryWriter* writer)
             if (padPage_) padPage_ = false;
             else if (colorPage_) colorPage_ = false;
             else if (hitPage_) hitPage_ = false;
+            else if (trainPage_) trainPage_ = false;
             else closeTools();
             break;
         case MenuKey::K4: case MenuKey::Left: if (enabled) toolAct(id, -1, mem, writer); break;
@@ -512,9 +555,35 @@ void Controller::toolAct(Tool id, int dir, const IMemory& mem, IMemoryWriter* wr
     if (colorPage_) { colorAct(id, dir, mem); return; }
     auto cycle = [&](int v, int n) { return ((v + (press ? 1 : dir)) % n + n) % n; };
     auto flip = [&](bool& v, const char* key) { v = !v; pendingToolIni_.push_back({"hitbox", key, v ? "true" : "false"}); };
+    if (const int item = static_cast<int>(id) - static_cast<int>(Tool::TrainItem0); item >= 0) {
+        // ゲームのまま → 通常 → 1 … の順。大きく動かすときは端で止める
+        auto& v = s_.online.trainValues[static_cast<size_t>(item)];
+        const int max = trainItems()[static_cast<size_t>(item)].max, at = v == kTrainGame ? 0 : v + 1;
+        const int to = std::abs(dir) > 1 ? std::clamp(at + dir, 0, max + 1) : cycle(at, max + 2);
+        v = to ? static_cast<uint8_t>(to - 1) : kTrainGame;
+        pendingToolIni_.push_back({"online", "train_values", trainToText(s_.online.trainValues)});
+        return;
+    }
     switch (id) {
+        case Tool::Train:  // 左右で入・切、決定で値を選ぶ画面
+            if (press) { trainPage_ = true; trainRow_ = 0; toolMsg_.clear(); break; }
+            [[fallthrough]];
+        case Tool::TrainOn:
+            s_.online.trainSet = !s_.online.trainSet;
+            pendingToolIni_.push_back({"online", "train_set", s_.online.trainSet ? "true" : "false"});
+            break;
+        case Tool::TrainChara: trainChara_ = cycle(trainChara_, static_cast<int>(trainCharas().size())); break;
+        case Tool::TrainReset:
+            if (!press) break;
+            s_.online.trainValues = trainNone();
+            pendingToolIni_.push_back({"online", "train_values", ""});
+            break;
         case Tool::Pause: setPaused(!paused_); break;
         case Tool::Step: if (press || dir == 1) stepOnce(); break;
+        case Tool::PracticeDelay:
+            s_.tools.practiceDelay = cycle(s_.tools.practiceDelay, kPracticeDelayMax + 1);
+            pendingToolIni_.push_back({"tools", "practice_delay", std::to_string(s_.tools.practiceDelay)});
+            break;
         case Tool::StateSlot: stateSlot_ = cycle(stateSlot_, kStates); break;
         case Tool::StateSave: if (press) saveState(mem, writer); break;
         case Tool::StateLoad: if (press) loadState(mem, writer); break;

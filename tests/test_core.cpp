@@ -13,6 +13,7 @@
 #include <string>
 #include <vector>
 
+#include "../src/core/input_delay.hpp"
 #include "../src/core/bgm_pack.hpp"
 #include "../src/core/config.hpp"
 #include "../src/core/controller.hpp"
@@ -403,6 +404,69 @@ TEST(frame_meter_minus_and_busy) {
     CHECK(fm2.row(0).size() == 50);
 }
 
+namespace {
+// 1 文字 1 フレーム。攻撃側: . 動ける / x 動けない / A 本人の判定 / a 判定が出ていて動ける（ペルソナ・飛び道具）
+//                   防御側: . 動ける / x 動けない / G ガード硬直 / H のけぞり / h のけぞり（このフレームで体力が減った）/ A 反撃の判定
+std::optional<int> advOf(const std::string& atk, const std::string& def, bool swap = false) {
+    FrameMeter fm(400);
+    int64_t hp = 10000;
+    for (size_t i = 0; i < atk.size(); ++i) {
+        PlayerFrame a, b;
+        a.actionable = atk[i] == '.' || atk[i] == 'a';
+        a.hitboxActive = atk[i] == 'A' || atk[i] == 'a';
+        const char d = i < def.size() ? def[i] : '.';
+        b.actionable = d == '.';
+        b.blockstun = d == 'G';
+        b.hitstun = d == 'H' || d == 'h';
+        b.hitboxActive = d == 'A';
+        if (d == 'h') hp -= 500;
+        a.hp = 10000;
+        b.hp = hp;
+        swap ? fm.push(b, a) : fm.push(a, b);
+    }
+    return fm.advantage();
+}
+std::string rep(char c, int n) { return std::string(static_cast<size_t>(n), c); }
+}  // namespace
+
+TEST(frame_meter_advantage_cases) {
+    // 数百になっていた形: 当てたあと一度動けてから、攻撃をつないでいく。最後の攻撃からの差だけを出す
+    std::string atk, def;
+    for (int i = 0; i < 12; ++i) { atk += "xxxAAxxxxx....."; def += "...hHHHHHHHHHHH"; if (i) for (int k = 0; k < 3; ++k) def[def.size() - 15 + static_cast<size_t>(k)] = 'H'; }
+    atk += rep('.', 40); def += "HHHHH";
+    CHECK(advOf(atk, def) == 10);                     // 最後の攻撃: 10 で動けて、相手は 20 で動ける
+    CHECK(advOf(atk, def, true) == -10);              // 2P 側が攻めたときは符号が逆
+    for (auto& c : def) if (c == 'h') c = 'H';
+    CHECK(advOf(atk, def) == 10);                     // 体力が減らなくても（ガードなど）、次の判定が出たことで分かる
+    // ペルソナの判定が残っていても、本人が動けるようになったところから数える
+    CHECK(advOf("xxxxAAAxxaaaaaa" + rep('.', 20), "...." + rep('G', 16)) == 20 - 9);
+    // 本人が動けるようになったあとで、ペルソナ・飛び道具が当たる: 当たったときから数える
+    CHECK(advOf("xxxxx.......aaa" + rep('.', 30), rep('.', 12) + rep('G', 15)) == 15);
+    // 連係の 2 段目が、本人が動けるあとで当たる
+    CHECK(advOf("xxAAxxxx......aaa" + rep('.', 40), "..GGGGGGGGGGGG" + rep('G', 15)) == 15);
+    CHECK(advOf("xxAAxxxx..aaaaaaa" + rep('.', 40), "..HHHHHHHHHHHHhHHHHHHHHH") == 10);  // 飛んでいた弾が 14 で当たる
+    // ダウンを奪ったあとに動き回っても、最初に動けたところからの差のまま（起き上がりまで）
+    CHECK(advOf("xxAAxxxx...xxxxxxxx....xxxxxx....." + rep('.', 20), "..HHHHHH" + rep('x', 32)) == 40 - 8);
+    CHECK(advOf("xxAAxxxx...xxAAxxxx" + rep('.', 40), "..HHHHHH" + rep('x', 32)) == 40 - 8);  // ダウン中の空振り
+    // ガードのあと、すぐに反撃した
+    CHECK(advOf("xxAAxxxxxxxxxxxxxx" + rep('.', 40), "..GGGGGGGGxxxxxAAxxxxxxxxxxxxxxxxxxx") == 10 - 18);
+    CHECK(advOf("xxAAxxxx" + rep('.', 40), "..GGGGGGGGxxxxx") == 15 - 8);  // 攻撃でない行動は、動けたところまで待つ
+    // ふつうの打ち合い・何も当たっていないとき
+    CHECK(advOf("xxAAxxxxxx" + rep('.', 10), "..GGGGG") == 7 - 10);
+    CHECK(!advOf("xxAAxxxxxx" + rep('.', 10), "").has_value());
+    // 途中で当て返されたら、その打ち合いの差になる
+    {
+        FrameMeter fm(100);
+        const std::string p1 = "xxAAxxxxxxHHHHHHHHHHHH........", p2 = "..GGGGxxxxAAxxxxxx............";
+        for (size_t i = 0; i < p1.size(); ++i) {
+            PlayerFrame q[2];
+            for (int p = 0; p < 2; ++p) { const char c = (p ? p2 : p1)[i]; q[p].actionable = c == '.'; q[p].hitstun = c == 'H'; q[p].blockstun = c == 'G'; q[p].hitboxActive = c == 'A'; }
+            fm.push(q[0], q[1]);
+        }
+        CHECK(fm.advantage() == 18 - 22);
+    }
+}
+
 TEST(damage_tracker) {
     DamageTracker d;
     d.push(10000, true);
@@ -443,6 +507,7 @@ sample_hz = 60
 data = $main+0x100000
 session = $main+0x110000
 match = $main+0x130000
+train_setting = $main+0x135000
 ping = $main+0x1008
 pending = $main+0x140000
 [players]
@@ -1154,6 +1219,143 @@ TEST(entities_active_and_owner) {
         auto f3 = r.read(g.m, false);              // 判定を読まないときはオブジェクトも読まない
         CHECK(f3.entities.empty());
     }
+}
+
+TEST(frame_meter_dash_cancel) {
+    // 実機の記録: 5C をガードさせて 12F 後にダッシュキャンセル。ダッシュの 21F 後から技が出せ、相手は当たってから 28F 後に動ける = 5F 不利
+    for (int side : {0, 1}) for (int act : {0, 1, 2}) for (int run : {23, 28, 29}) {
+        FrameMeter m(200);
+        std::optional<int> seen;
+        for (int i = 0; i < 160; ++i) {
+            PlayerFrame a, d;
+            const int hit = 13, dash = hit + 12, ready = dash + 21, stop = dash + run, end = stop + 8;
+            a.actionable = i >= end || i < 0;
+            a.dashing = i >= dash && i < end;
+            a.dashReady = a.dashing && i >= ready;
+            if (act && i >= ready) { a.dashing = a.dashReady = false; a.actionable = i >= ready + 29; }    // 最速で技を出した
+            if (act == 2) a.hitboxActive = i >= ready + 4 && i < ready + 19;
+            d.blockstun = (i >= hit && i < hit + 28) || (act == 2 && i >= ready + 5 && i < ready + 27);
+            d.actionable = !d.blockstun;
+            side ? m.push(d, a) : m.push(a, d);
+            if (i == ready) seen = m.advantage();
+        }
+        CHECK(seen && *seen == (side ? 5 : -5));
+        const int last = act == 2 ? -2 : -5;             // そのまま 5A をガードさせたら、5A の差になる
+        CHECK(m.advantage() && *m.advantage() == (side ? -last : last));
+    }
+    // ふつうのダッシュ（すぐ技が出せる）は、ダッシュし始めたところで動けたことになる
+    FrameMeter m(200);
+    for (int i = 0; i < 60; ++i) {
+        PlayerFrame a, d;
+        a.actionable = i >= 50; a.dashing = a.dashReady = i >= 20 && i < 50;
+        d.blockstun = i >= 5 && i < 23; d.actionable = !d.blockstun;
+        m.push(a, d);
+    }
+    CHECK(m.advantage() && *m.advantage() == 3);
+    // ダッシュ中に殴られたら、動けたことにしない
+    FrameMeter h(200);
+    for (int i = 0; i < 80; ++i) {
+        PlayerFrame a, d;
+        a.actionable = i >= 40; a.dashing = i >= 10 && i < 20; a.hitstun = i >= 20 && i < 40;
+        d.blockstun = i >= 5 && i < 12; d.actionable = !d.blockstun && !(i >= 15 && i < 35); d.hitboxActive = i >= 19 && i < 22;
+        h.push(a, d);
+    }
+    CHECK(h.advantage() && *h.advantage() == -5);
+}
+
+TEST(reads_dash_state) {
+    FakeGame g;
+    GameReader r(GameLayout::fromIni(Ini::parse(g.ini + "\n[players]\nstate_name = 0x200:u8\nattack_ready = 0x230:u32&0x10000000\n"), nullptr));
+    auto is = [&](const char* name, uint32_t flag) {
+        char b[32] = {};
+        for (size_t i = 0; name[i] && i < 31; ++i) b[i] = name[i];
+        g.m.put(FakeGame::P1 + 0x200, b, sizeof b); g.m.set<uint32_t>(FakeGame::P1 + 0x230, flag);
+        const auto f = r.read(g.m, false).players[0].frame;
+        return (f.dashing ? 1 : 0) + (f.dashReady ? 2 : 0);
+    };
+    CHECK(is("CmnActFDash", 0) == 1 && is("CmnActFDash", 0x10003300) == 3 && is("CmnActFDashStop", 0x10413300) == 3);
+    CHECK(is("CmnActStand", 0x1601716e) == 0 && is("CmnActBDash", 0x10003300) == 0 && is("", 0) == 0);
+    const auto def = GameLayout::fromIni(defaultIni(), nullptr).players;
+    CHECK(def.stateName.valid && def.stateName.offset == 0x20E0 && def.attackReady.valid);
+}
+
+TEST(objects_follow_links_and_active_flags) {
+    FakeGame g;
+    const uint64_t LIST = 0x220000000ull, E = 0x230000000ull, F = 0x230010000ull;
+    // 判定の読み方は FakeGame のもの、つながりは本物の既定の番地
+    Ini cfg = defaultIni();
+    cfg.overlay(Ini::parse(g.ini + "\n[entities]\nlist = $main+0x4000, 0\ncount = 3\nactive = 0x68:u32&0x1\nowner = 0x60:u64\n"));
+    std::vector<std::string> warn;
+    GameReader r(GameLayout::fromIni(cfg, &warn));
+    CHECK(warn.empty() && r.layout().object.configured);
+    g.m.set<uint64_t>(FakeGame::MAIN + 0x4000, LIST);
+    g.m.set<uint64_t>(LIST, E); g.m.set<uint64_t>(LIST + 8, F); g.m.set<uint64_t>(LIST + 16, FakeGame::P1);
+    for (uint64_t e : {E, F, FakeGame::P1, FakeGame::P2}) {
+        for (uint64_t o : {0x2A8, 0x2D0, 0x5D8, 0x2B0, 0x2D8, 0x298, 0x2E8}) g.m.set<uint64_t>(e + o, 0);
+        for (uint64_t o : {0x30, 0x3CC, 0x5F8, 0x19C, 0x22FC, 0x2300}) g.m.set<int32_t>(e + o, 0);
+        g.m.set<int32_t>(e + 0x3D8, 1000); g.m.set<int32_t>(e + 0x3DC, 1000); g.m.set<int32_t>(e + 0x5FC, 1);
+        g.m.set<uint32_t>(e + 0x3A0, 0x100); g.m.set<uint32_t>(e + 0x3A8, 0x200);
+        g.m.set<int32_t>(e + 0x4970, 130); g.m.set<int32_t>(e + 0x4974, 80); g.m.set<int32_t>(e + 0x4978, 40);
+    }
+    for (uint64_t e : {E, F}) {
+        g.setChar(e, 10, 5, 0, 0);
+        const uint64_t arr = 0x240000000ull + (e - E);
+        for (uint64_t o : {0x50, 0x40}) g.m.set<uint64_t>(e + o, arr);
+        g.m.set<int32_t>(e + 0x58, 1);
+        g.m.set<float>(arr, 20.f); g.m.set<float>(arr + 4, 30.f); g.m.set<float>(arr + 8, 10.f); g.m.set<float>(arr + 12, 4.f);
+        g.m.set<uint64_t>(e + 0x60, FakeGame::P1); g.m.set<uint32_t>(e + 0x68, e == E);
+    }
+    auto one = [&] { auto f = r.read(g.m, true); return f.entities.empty() ? CharSnapshot{} : f.entities[0]; };
+    auto hits = [&](const CharSnapshot& s) { return std::count_if(s.boxes.begin(), s.boxes.end(), [](const Box& x) { return x.kind == BoxKind::Hit; }); };
+    const auto plain = one();
+    CHECK(plain.valid && plain.posX == 10 && plain.posY == 5 && hits(plain) == 1);
+    const double px = r.read(g.m, true).players[0].snap.posX, py = r.read(g.m, true).players[0].snap.posY;
+    // 位置: くっついている相手の位置を足す。中心につくものは、相手の体の高さも
+    g.m.set<uint64_t>(E + 0x2A8, FakeGame::P1); CHECK(one().posX == px + 10 && one().posY == py + 5);
+    g.m.set<uint64_t>(E + 0x2A8, 0); g.m.set<uint64_t>(E + 0x2D0, FakeGame::P1); g.m.set<int32_t>(FakeGame::P1 + 0x30, 1);
+    CHECK(one().posX == px + 10 && one().posY == py + 5 + 130);
+    g.m.set<uint32_t>(FakeGame::P1 + 0x22FC, 1); CHECK(one().posY == py + 5 + 80);
+    g.m.set<uint32_t>(FakeGame::P1 + 0x22FC, 4); CHECK(one().posY == py + 5 + 40);
+    g.m.set<uint32_t>(FakeGame::P1 + 0x2300, 0x1000); CHECK(one().posY == py + 5 + 105);
+    g.m.set<uint64_t>(E + 0x2D0, 0); g.m.set<uint64_t>(E + 0x5D8, FakeGame::P2);
+    CHECK(one().posX == 10);
+    g.m.set<uint32_t>(E + 0x3A8, 0x40002200); CHECK(one().posX == r.read(g.m, true).players[1].snap.posX + 10);
+    g.m.set<uint32_t>(E + 0x3A8, 0x200);
+    g.m.set<uint64_t>(E + 0x2A8, E); CHECK(std::isfinite(one().posX)); g.m.set<uint64_t>(E + 0x2A8, 0);  // 輪になっていても止まる
+    // 向き: たどった先のもの
+    const bool right = one().facingRight;
+    g.m.set<uint64_t>(E + 0x2B0, F); g.setChar(F, 0, 0, 1, 0); const bool f1 = one().facingRight; g.setChar(F, 0, 0, 0, 0); const bool f0 = one().facingRight;
+    CHECK(f1 != f0 && f0 == right);
+    g.m.set<uint64_t>(E + 0x2B0, 0);
+    // 大きさと回転（四角の中心だけが回り、横倒しなら縦横が入れ替わる）
+    const Box o = plain.boxes.back();
+    g.m.set<int32_t>(E + 0x3D8, 2000); g.m.set<int32_t>(E + 0x3DC, 500);
+    { const Box q = one().boxes.back(); CHECK(q.x == o.x * 2 && q.w == o.w * 2 && q.y == o.y / 2 && q.h == o.h / 2); }
+    g.m.set<int32_t>(E + 0x3D8, 1000); g.m.set<int32_t>(E + 0x3DC, 1000); g.m.set<int32_t>(E + 0x3CC, 90000);
+    { const Box q = one().boxes.back(); const double cx = o.x + o.w / 2, cy = -(o.y + o.h / 2);
+      NEAR(q.w, o.h); NEAR(q.h, o.w); NEAR(q.x + q.w / 2, -cy); NEAR(-(q.y + q.h / 2), cx); }
+    g.m.set<int32_t>(E + 0x3CC, 0);
+    // 効いていない攻撃判定は出さない。もう当てたものは印を付ける
+    g.m.set<int32_t>(E + 0x5F8, 1); CHECK(hits(one()) == 1 && one().boxes.back().spent && !plain.boxes.back().spent);
+    g.m.set<int32_t>(E + 0x5F8, 0);
+    for (uint32_t bad : {0u, 0x600u, 0x280u, 0x4000200u}) { g.m.set<uint32_t>(E + 0x3A8, bad); CHECK(hits(one()) == 0 && !r.read(g.m, true).players[0].frame.hitboxActive); }
+    g.m.set<uint32_t>(E + 0x3A8, 0x200); g.m.set<uint32_t>(E + 0x3A0, 0); CHECK(hits(one()) == 0);
+    // もう当てた相手の一覧に載っていれば、当てられる回数が残っていても、その相手には当たらない
+    g.m.set<uint32_t>(E + 0x3A0, 0x100); g.m.set<int32_t>(E + 0x5FC, 10); g.m.set<int32_t>(E + 0x5F8, 1);
+    g.m.set<uint64_t>(E + 0x588, F); CHECK(hits(one()) == 1 && !one().boxes.back().spent);
+    g.m.set<uint64_t>(E + 0x588, FakeGame::P2); CHECK(hits(one()) == 1 && one().boxes.back().spent);
+    g.m.set<int32_t>(E + 0x5F8, 0); CHECK(!one().boxes.back().spent);
+    g.m.set<int32_t>(E + 0x5FC, 1);
+    // 喰らい判定: 当たらない間は無敵の色。引っ込んだあとの残りは出さない（+0x19C の印は、このゲームでは関係ない）
+    auto hurts = [&](const CharSnapshot& c) { return std::count_if(c.boxes.begin(), c.boxes.end(), [](const Box& x) { return x.kind == BoxKind::Hurt; }); };
+    g.m.set<uint32_t>(E + 0x19C, 0x80020000); CHECK(hurts(one()) == 1 && one().inv == 0);
+    g.m.set<uint32_t>(E + 0x3A8, 0xA00); CHECK(hurts(one()) == 1 && one().inv == kInvAll && hits(one()) == 1);
+    g.m.set<uint32_t>(E + 0x3A0, 2); CHECK(r.read(g.m, true).entities.empty());
+    g.m.set<int32_t>(E + 0x19C, 0); g.m.set<uint32_t>(E + 0x3A8, 0x200); g.m.set<uint32_t>(E + 0x3A0, 0);
+    // ほかが判定を借りているなら、借りているほうの印で決める
+    g.m.set<uint64_t>(FakeGame::P1 + 0x2E8, E); CHECK(hits(one()) == 1 && !one().boxes.back().spent);
+    g.m.set<int32_t>(FakeGame::P1 + 0x5F8, 1); CHECK(one().boxes.back().spent);
+    g.m.set<uint64_t>(FakeGame::P1 + 0x2E8, 0);
 }
 
 TEST(dummy_slots_parse_and_pick) {
@@ -3256,7 +3458,11 @@ TEST(color_edit_in_game) {
     c.onToolAction(Action::ToggleTools, g.m, &g.m); CHECK(c.toolsOpen());
     goRow(c, g.m, "カラー"); c.onToolKey(MenuKey::Enter, g.m, &g.m); run(1);
     CHECK(c.toolsWindow().title == "カラー編集");
-    goRow(c, g.m, "色合い"); c.onToolKey(MenuKey::K9, g.m, &g.m); run(1);
+    goRow(c, g.m, "色合い"); c.onToolKey(MenuKey::Right, g.m, &g.m); run(1);
+    CHECK(base(0, 0, 1) == tuneColor(ColorGame::orig(1), {1, 0, 0}));  // 左右は 1 ずつ、LB・RB は 10 ずつ
+    c.onToolKey(MenuKey::Left, g.m, &g.m);
+    for (int i = 0; i < 3; ++i) c.onToolKey(MenuKey::K9, g.m, &g.m);
+    run(1);
     const uint32_t want = tuneColor(ColorGame::orig(1), {30, 0, 0});
     CHECK(want != ColorGame::orig(1) && base(0, 0, 1) == want && work(0, 0, 1) == want);
     CHECK(base(0, 0, 0) == ColorGame::orig(0));                      // 透明の色は変えない
@@ -3454,7 +3660,8 @@ TEST(palette_file_in_game) {
     c.onToolKey(MenuKey::Right, g.m, &g.m); run(c, 1);
     CHECK(value("パレット") == "B" && at(body, true, 1) == 0xFF303030 && at(persona, true, 1) == ColorGame::orig(1) && at(fxPal, true, 1) == 0xFF404040);
     // ファイルの色の上から調整して、書き出す
-    goRow(c, g.m, "明るさ"); c.onToolKey(MenuKey::K9, g.m, &g.m); run(c, 1);
+    goRow(c, g.m, "明るさ"); for (int i = 0; i < 3; ++i) c.onToolKey(MenuKey::K9, g.m, &g.m);
+    run(c, 1);
     const uint32_t tuned = tuneColor(0xFF303030, {0, 0, 30});
     CHECK(tuned != 0xFF303030 && at(body, true, 1) == tuned);
     PaletteColors shown; shown.fill(1);
@@ -3704,13 +3911,13 @@ TEST(tools_open_anywhere) {
     press("部分", MenuKey::Right);
     CHECK(!row("部分").swatches.empty() && c.toolsWindow().preview.color == 3);
     press("部分", MenuKey::Left);
-    press("色合い", MenuKey::K9);
+    for (int i = 0; i < 3; ++i) press("色合い", MenuKey::K9);
     CHECK(c.colorsChanged() && c.saveColors("[colors]\n").find("0.3.body = all:30:0:0") != std::string::npos);
     press("対象", MenuKey::Right);
     CHECK(row("対象").value == "キャラを選ぶ");
     press("キャラ", MenuKey::Right); goRow(c, g.m, "カラー"); c.onToolKey(MenuKey::Left, g.m, &g.m);  // 陽介の 3 番（元の色は分からないまま）
     CHECK(!row("部分").enabled && row("色合い").enabled);
-    press("色合い", MenuKey::K9);
+    for (int i = 0; i < 3; ++i) press("色合い", MenuKey::K9);
     run(60);
     CHECK(g.m.writes == before && c.toolsOpen());
     // 場面が変わったら閉じる。オフラインの対戦なら、1P（陽介の 3 番）に付く
@@ -4451,6 +4658,8 @@ TEST(rematch_answers_replay_question) {
         x.popup(0, "OTHER", true); x.sec(0.1);
         CHECK(!x.c[0]->rematch().cover());
         x.pad(1, 8); x.sec(0.1);
+        CHECK(x.c[1]->rematch().cover());
+        x.pad(1, 0x8000); x.sec(0.1);
         CHECK(!x.c[1]->rematch().cover());
         x.popup(0, "OTHER", false); x.scene(0xB); x.sec(0.1);
         CHECK(!x.c[0]->rematch().cover());
@@ -4529,18 +4738,118 @@ TEST(rematch_stops_when_things_differ) {
         CHECK(x.ready[0] == 1 && x.phase(0) == P::Idle);
     }
     {
-        RematchPair x;                               // キャラ選択でレバーを触ったら、手で選ぶ
+        RematchPair x;                               // キャラ選択: 取り消しのボタンでだけ、手で選ぶのに戻る
         x.result(); x.both(); x.room(); x.sec(2); x.select(); x.sec(1);
-        CHECK(x.pressed[0] > 0);
-        x.pad(0, 8); x.sec(0.1);
+        CHECK(x.pressed[0] > 0 && x.c[0]->rematch().hold());
+        for (uint32_t k : {8u, 1u, 0x1000u, 0x4000u, 0x2000u}) { x.pad(0, k); x.sec(0.1); x.pad(0, 0); x.sec(0.1); }
+        CHECK(x.phase(0) == P::Select && x.c[0]->rematch().hold());
+        // ほかのメニューを開いて、取り消しと同じボタンで閉じても、やめたことにしない
+        x.c[0]->onToolAction(Action::ToggleTools, x.g[0].m, &x.g[0].m); x.sec(0.1);
+        x.pad(0, 0x8000); x.sec(0.1);
+        x.c[0]->onToolAction(Action::ToggleTools, x.g[0].m, &x.g[0].m); x.sec(0.1); x.pad(0, 0); x.sec(0.1);
+        CHECK(x.phase(0) == P::Select);
+        x.pad(0, 0x8000); x.sec(0.1);
         const int a = x.pressed[0];
         x.pad(0, 0); x.sec(2);
-        CHECK(x.pressed[0] == a && x.phase(0) == P::Idle && x.pressed[1] > 0);
+        CHECK(x.pressed[0] == a && x.phase(0) == P::Idle && !x.c[0]->rematch().hold() && x.pressed[1] > 0);
     }
     {
         RematchPair x;                               // 相手が部屋で準備完了にしないまま
         x.result(); x.both(); x.room(); x.sec(31);
         CHECK(x.phase(0) == P::Idle && x.ready[0] == 1);
+    }
+}
+
+TEST(practice_input_delay) {
+    // 1 回の読み取り = ボタン 0〜25 を順に
+    DelayLine d;
+    auto poll = [&](uint32_t bits, int want) { uint32_t r = 0; for (uint32_t i = 0; i <= DelayLine::kLast; ++i) if (d.read(i, bits >> i & 1, want)) r |= 1u << i; return r; };
+    CHECK(poll(5, 0) == 5 && poll(0x2000, 0) == 0x2000 && poll(0, 0) == 0);
+    for (int n = 1; n <= kPracticeDelayMax; ++n) {
+        for (int i = 0; i < 10; ++i) poll(0, n);
+        std::vector<uint32_t> in, out;
+        for (uint32_t i = 0; i < 40; ++i) { in.push_back((i * 2654435761u >> 7) & 0x3FFFFFF); out.push_back(poll(in.back(), n)); }
+        bool same = true;
+        for (size_t i = static_cast<size_t>(n); i < in.size(); ++i) same = same && out[i] == in[i - static_cast<size_t>(n)];
+        CHECK(same);                                     // どのボタンも、ちょうど n フレーム遅れ、抜けない
+    }
+    // 押しっぱなしで切り替わっても、離したことにも、もう一度押したことにもならない
+    for (int i = 0; i < 10; ++i) poll(0x10, 0);
+    for (int i = 0; i < 10; ++i) CHECK(poll(0x10, 4) == 0x10);
+    for (int i = 0; i < 4; ++i) CHECK(poll(0, 4) == 0x10);
+    CHECK(poll(0, 4) == 0 && poll(0x20, 0) == 0 && poll(0x20, 0) == 0x20);
+    CHECK(d.read(26, true, 4) && !d.read(31, false, 4) && poll(1, 99) == 1);
+}
+
+TEST(practice_delay_only_in_training) {
+    ToolGame g;
+    g.ini += "\n[training]\nframe_counter = $main+0x7000\nframe_counter_type = i32\n";
+    g.m.set<int32_t>(FakeGame::MAIN + 0x7000, 0);
+    Controller c = makeController(g, nullptr);
+    double t = 0; int64_t f = 0;
+    auto run = [&](int k, bool move = true) { for (int i = 0; i < k; ++i, t += 1.0 / 60) { if (move) ++f; g.m.set<int32_t>(FakeGame::MAIN + 0x7000, static_cast<int32_t>(f)); c.tick(g.m, t, 1920, 1080, &g.m); } };
+    run(5);
+    CHECK(c.perm().trainingWrites && c.practiceDelay() == 0);
+    c.onToolAction(Action::ToggleTools, g.m, &g.m); goRow(c, g.m, "入力遅延の練習");
+    for (int i = 0; i < 3; ++i) c.onToolKey(MenuKey::Right, g.m, &g.m);
+    run(1);
+    CHECK(c.practiceDelay() == 0);                       // メニューの操作は遅らせない
+    c.onToolAction(Action::ToggleTools, g.m, &g.m); run(2);
+    CHECK(c.practiceDelay() == 3);
+    bool saved = false;
+    for (auto& i : c.takeToolIni()) saved = saved || (i.key == "practice_delay" && i.value == "3");
+    CHECK(saved);
+    run(40, false); CHECK(c.practiceDelay() == 0);       // ゲームのメニューなどで止まっている
+    run(2); CHECK(c.practiceDelay() == 3);
+    for (int mode : {8, 0, 4}) { g.m.set<int32_t>(FakeGame::MAIN + 0x1000, mode); run(3); CHECK(c.perm().category == ModeCategory::Training || c.practiceDelay() == 0); }
+}
+
+TEST(share_colors_added_outside_the_mod) {
+    ColorGame g[2];
+    FakeNet n;
+    constexpr uint64_t R = FakeGame::ROOM, Q = FakeGame::MATCH, S0 = 0x220000000ull, S1 = 0x220001000ull;
+    std::unique_ptr<Controller> c[2];
+    double t = 0;
+    int64_t frame = 0;
+    for (int p = 0; p < 2; ++p) {
+        auto& m = g[p].m;
+        for (uint64_t s : {S0, S1}) for (int i = 0; i < 0x80; ++i) m.set<uint8_t>(s + i, 0);
+        m.set<uint32_t>(S0 + 0x38, 2); m.set<uint32_t>(S1 + 0x38, 3);
+        m.set<uint64_t>(S0 + 8, n.end[0].id); m.set<uint64_t>(S1 + 8, n.end[1].id);
+        m.set<uint64_t>(R + 0x189B0, S0); m.set<uint64_t>(R + 0x189B8, S1); m.set<uint64_t>(R + 0x18978, p ? S1 : S0);
+        m.set<int32_t>(ToolGame::INFO + 0x47C, 1);
+        m.set<int32_t>(Q + 0x240, 1); m.set<int32_t>(Q + 0x2D4, 1);
+        m.set<int32_t>(FakeGame::MAIN + 0x1000, 8);
+        c[p] = std::make_unique<Controller>(makeController(g[p], nullptr));
+        c[p]->setShareTransport(&n.end[p]);
+    }
+    // 1P の人は、ゲームのファイルを差し替えて体の色を変えてある（その人のゲームでは、最初からその色）
+    for (uint64_t at : {0x48ull, 0x848ull}) for (int i = 1; i < 256; ++i) g[0].m.set<uint32_t>(ColorGame::pal(0, 0) + at + 4 * static_cast<uint64_t>(i), 0xFF336699);
+    auto run = [&](int k) {
+        for (int i = 0; i < k; ++i, t += 1.0 / 60) { ++frame; for (int p = 0; p < 2; ++p) { g[p].m.set<int64_t>(FakeGame::P1 + 8, frame); c[p]->tick(g[p].m, t, 1920, 1080, &g[p].m); } }
+    };
+    auto body = [&](int p, int side, int sub = 0) { return g[p].m.get<uint32_t>(ColorGame::pal(side, sub) + 0x48 + 4); };
+    run(600);
+    CHECK((body(1, 0) & 0xFFFFFF) == 0x336699 && body(0, 0) == 0xFF336699);                        // 相手の画面にも付いた
+    CHECK(body(1, 1) == ColorGame::orig(1) && body(0, 1) == ColorGame::orig(1) && body(1, 0, 1) == ColorGame::orig(1));  // ほかはそのまま
+    const int sent = n.end[0].sent + n.end[1].sent;
+    run(600);
+    CHECK(n.end[0].sent + n.end[1].sent == sent && (body(1, 0) & 0xFFFFFF) == 0x336699);           // 送り続けない・行ったり来たりしない
+    // 共有を切っている相手には送らない
+    {
+        FakeNet n2;
+        Share a, b;
+        ShareLook l; l.chara = 1; l.color = 2;
+        LookSums s; s.chara = 1; s.color = 2; s.sum[0] = 5;
+        double u = 0;
+        for (int i = 0; i < 300; ++i, u += 1.0 / 60) { a.setSums(s); a.tick(u, n2.end[0], n2.end[1].id, nullptr, -1); b.tick(u, n2.end[1], n2.end[0].id, &l, -1); }
+        CHECK(a.connected() && !b.peerSums());
+        for (int i = 0; i < 300; ++i, u += 1.0 / 60) { a.tick(u, n2.end[0], n2.end[1].id, &l, -1); b.setWant({1, 2, 1}); b.tick(u, n2.end[1], n2.end[0].id, &l, -1); }
+        CHECK(b.peerSums() && *b.peerSums() == s && a.peerWant() && a.peerWant()->mask == 1);
+        auto raw = [&](int type, std::string body) { std::string m("P4IM\x01", 5); m += static_cast<char>(type); m += static_cast<char>(body.size()); m += '\0'; n2.end[1].box.push_back({n2.end[0].id, m + body}); };
+        raw(12, std::string(34, '\x7f')); raw(12, std::string(33, '\1')); raw(13, std::string("\x01\x02\xff\xff", 4)); raw(13, std::string(3, '\1')); raw(13, std::string("\x63\x02\x01\x00", 4));
+        b.tick(u, n2.end[1], n2.end[0].id, &l, -1);
+        CHECK(*b.peerSums() == s && !b.peerWant());     // こわれたものは捨てる
     }
 }
 
@@ -4920,6 +5229,159 @@ struct DelayPair : CardPair {
     }
     void enter() { scene(7); run(90); scene(0xB); run(60); scene(0xC); }
 };
+// オンラインのトレーニングの個別設定。ゲームへの差し込みをまねて、2 台が同じ値を返すかを見る
+struct TrainPair : CardPair {
+    struct Hook {  // win/train_hook.cpp と同じ動き
+        bool in = false, on = false; int asked = 0, match = -1; TrainValues v[2];
+        void apply(const TrainOut& o) {
+            if (o.match != match) { match = o.match; on = false; asked = 0; }
+            if (!o.on) on = false;
+            if (o.on && !on) { v[0] = o.value[0]; v[1] = o.value[1]; on = true; }
+            in = o.hook;
+        }
+        int ask(int side, size_t item) {
+            const int game = trainItems()[item].game;
+            if (!in) return game;
+            if (!asked) asked = on ? 2 : 1;
+            return on && asked == 2 && v[side][item] != kTrainGame ? v[side][item] : game;
+        }
+    } hook[2];
+    TrainPair(const char* a, const char* b) : CardPair(a, b) {}
+    void go(int k, bool with0 = true, bool with1 = true) {
+        for (int i = 0; i < k; ++i, t += 1.0 / 60) for (int p : {0, 1}) {
+            if (!(p ? with1 : with0)) continue;
+            c[p]->setTrainHook(hook[p].in, static_cast<TrainAsked>(hook[p].asked));
+            c[p]->tick(g[p].m, t, 1920, 1080, &g[p].m);
+            hook[p].apply(c[p]->trainSet().out());
+        }
+    }
+    static size_t item(const char* key) { for (size_t i = 0; i < kTrainItems; ++i) if (std::string(trainItems()[i].key) == key) return i; return 99; }
+    bool same() { bool ok = true; for (int side : {0, 1}) for (size_t i = 0; i < kTrainItems; ++i) ok &= hook[0].ask(side, i) == hook[1].ask(side, i); return ok; }
+    bool game() { bool ok = true; for (auto& h : hook) for (int side : {0, 1}) for (size_t i = 0; i < kTrainItems; ++i) ok &= h.ask(side, i) == trainItems()[i].game; return ok; }
+    void enter() { scene(7); go(120); scene(0xB); go(90); scene(0xC); go(5); }
+};
+TEST(train_values_text) {
+    CHECK(trainItems().size() == kTrainItems && trainCharas().size() == 14);
+    for (auto& i : trainItems()) CHECK((i.labels.empty() || static_cast<int>(i.labels.size()) == i.max) && i.game <= i.max && i.max < 255);
+    const auto v = trainFromText("junpei_score:30, junpei_cry:0, aigis_ammo_max:121, nothing:1, rise_analyze:x, junpei_count:, marie_weather:4");
+    CHECK(trainToText(v) == "junpei_score:30, junpei_cry:0, marie_weather:4");
+    CHECK(trainFromText(trainToText(v)) == v && trainToText(trainNone()).empty() && trainFromText("") == trainNone());
+    CHECK(trainLabel(static_cast<int>(TrainPair::item("junpei_score")), 30) == "30" && trainLabel(static_cast<int>(TrainPair::item("junpei_cry")), 1) == "発動しない" && trainLabel(0, 0) == "通常" && trainLabel(0, 255) == "ゲームのまま");
+}
+TEST(train_values_agree_between_two) {
+    const size_t score = TrainPair::item("junpei_score"), cry = TrainPair::item("junpei_cry"), rise = TrainPair::item("rise_analyze");
+    const char* A = "train_set = true\ntrain_values = junpei_score:30, junpei_cry:0\n", *B = "train_set = true\ntrain_values = junpei_score:5, rise_analyze:0\n";
+    TrainPair x(A, B);
+    x.enter();
+    CHECK(x.hook[0].in && x.hook[1].in && x.hook[0].on && x.hook[1].on);
+    CHECK(x.same() && x.hook[0].ask(0, score) == 30 && x.hook[0].ask(1, score) == 5 && x.hook[1].ask(0, cry) == 0 && x.hook[1].ask(1, cry) == 1 && x.hook[0].ask(1, rise) == 0 && x.hook[0].ask(0, rise) == 1);
+    x.go(60);
+    CHECK(x.c[0]->trainSet().used() && x.c[1]->trainSet().used());
+    // 試合の途中で値やオン・オフを変えても、今の試合は変わらない
+    auto& m = x.g[0].m;
+    x.c[0]->onToolAction(Action::ToggleTools, m, &m); goRow(*x.c[0], m, "トレーニングの個別設定");
+    x.c[0]->onToolKey(MenuKey::Right, m, &m); x.go(60);
+    CHECK(x.same() && x.hook[0].ask(0, score) == 30 && x.c[0]->trainSet().used());
+    // 3 人目が来ても、合図が切れても変わらない
+    for (auto& g : x.g) g.m.set<uint8_t>(TrainPair::R + 0x18468, 3);
+    x.go(300);
+    CHECK(x.same() && x.hook[1].ask(0, score) == 30);
+    for (auto& g : x.g) g.m.set<uint8_t>(TrainPair::R + 0x18468, 2);
+    // 次の試合からは、切ったので使わない
+    x.enter();
+    CHECK(x.game() && !x.hook[0].in && !x.hook[1].in);
+    // もう一度オンにして値を変えると、その次から
+    x.c[0]->onToolKey(MenuKey::Right, m, &m);
+    x.c[0]->onToolKey(MenuKey::Enter, m, &m);
+    CHECK(x.c[0]->toolsWindow().title == "トレーニングの個別設定");
+    for (int i = 0; i < 20; ++i) { x.c[0]->toolsWindow(); bool found = false; for (auto& r : x.c[0]->toolsWindow().rows) found |= r.label == "得点"; if (found) break; goRow(*x.c[0], m, "キャラクター"); x.c[0]->onToolKey(MenuKey::Right, m, &m); }
+    goRow(*x.c[0], m, "得点"); x.c[0]->onToolKey(MenuKey::K9, m, &m); x.c[0]->onToolKey(MenuKey::Right, m, &m);
+    std::string saved;
+    for (auto& v : x.c[0]->takeToolIni()) if (v.section == "online" && v.key == "train_values") saved = v.value;
+    CHECK(saved == "junpei_score:41, junpei_cry:0");
+    x.go(30);
+    CHECK(x.game());
+    x.enter();
+    CHECK(x.same() && x.hook[1].ask(0, score) == 41 && x.hook[1].ask(1, score) == 5);
+}
+TEST(train_values_need_both_and_the_right_room) {
+    const char* on = "train_set = true\ntrain_values = junpei_score:30\n", *off = "train_values = junpei_score:30\n";
+    auto native = [](const char* a, const char* b, const std::function<void(TrainPair&)>& edit) {
+        TrainPair x(a, b);
+        edit(x);
+        x.enter();
+        CHECK(x.game() && !x.hook[0].on && !x.hook[1].on);
+        x.go(60);
+        CHECK(x.game() && !x.c[0]->trainSet().used() && !x.c[1]->trainSet().used());
+        return x.hook[0].in || x.hook[1].in;
+    };
+    CHECK(!native(off, off, [](TrainPair&) {}));
+    CHECK(!native(on, off, [](TrainPair&) {}));
+    CHECK(!native("", on, [](TrainPair&) {}));
+    CHECK(!native(on, on, [](TrainPair& x) { for (auto& g : x.g) g.m.set<int32_t>(TrainPair::Q + 0x240, 0); }));   // ランクマッチ
+    CHECK(!native(on, on, [](TrainPair& x) { for (auto& g : x.g) g.m.set<uint8_t>(TrainPair::R + 0x18468, 3); }));  // 3 人の部屋
+    CHECK(!native(on, on, [](TrainPair& x) { for (auto& g : x.g) g.m.set<int32_t>(TrainPair::Q + 0x2DC, 2); }));    // 観戦
+    {   // 片方のゲームだけ、約束より先に値を尋ねた。2 人ともゲームの値に戻り、次の試合からはまた使える
+        TrainPair x(on, on);
+        x.scene(7); x.go(120); x.scene(0xB);
+        x.hook[1].ask(0, 0);
+        x.go(60); x.scene(0xC); x.go(5);
+        x.same(); x.go(120);
+        CHECK(x.game() && !x.c[0]->trainSet().used() && !x.c[1]->trainSet().used());
+        x.enter();
+        CHECK(x.same() && x.hook[0].ask(0, TrainPair::item("junpei_score")) == 30);
+    }
+    {   // 自分が使い始めたあとで、相手が使えなかったと分かった
+        TrainPair x(on, on);
+        x.scene(7); x.go(120); x.scene(0xB); x.go(60);
+        CHECK(x.hook[0].on && x.hook[1].on);
+        x.hook[1].on = false; x.hook[1].asked = 1;
+        x.scene(0xC); x.hook[0].ask(0, 0); x.go(120);
+        CHECK(x.game() && x.c[0]->trainSet().failed() && x.c[1]->trainSet().failed());
+    }
+    {   // 差し込めなかった側がいれば使わない
+        TrainPair x(on, on);
+        for (int i = 0; i < 300; ++i) { if (i == 120) x.scene(0xB); if (i == 220) x.scene(0xC); x.go(1); x.hook[1].in = false; }
+        CHECK(!x.hook[1].on && !x.c[1]->trainSet().used());
+        x.hook[0].ask(0, 0); x.go(120);
+        CHECK(!x.c[0]->trainSet().used() || x.c[0]->trainSet().failed() || !x.hook[0].on);
+    }
+}
+TEST(train_values_hints_in_match) {
+    const char* A = "train_set = true\ntrain_values = junpei_score:30\n", *B = "train_set = true\n";
+    auto hints = [](TrainPair& x, int p) { std::string s; for (auto& r : x.c[p]->panelWindow().rows) if (r.kind == UiRow::Kind::Text && r.tone == UiRow::Tone::Warn) s += r.label.substr(0, 12) + "|"; return s; };
+    auto stat = [](TrainPair& x, int p) { for (auto& r : x.c[p]->panelWindow().rows) if (r.label == "個別設定") return r.value; return std::string(); };
+    auto prep = [](TrainPair& x, int c0, int c1, int set, int role = 1) {
+        for (auto& g : x.g) {
+            g.m.set<int32_t>(FakeGame::MAIN + 0x135000, set); g.m.set<int32_t>(TrainPair::Q + 0x2DC, role);
+            g.m.set<int32_t>(TrainPair::INFO + 0x454, c0); g.m.set<int32_t>(TrainPair::INFO + 0x47C, c1);
+        }
+    };
+    auto set = [](TrainPair& x, int v) { for (auto& g : x.g) g.m.set<int32_t>(FakeGame::MAIN + 0x135000, v); };
+    const std::string game = std::string("ゲームのトレ").substr(0, 12) + "|", mine = std::string("自分のキャラ").substr(0, 12) + "|", theirs = std::string("相手が、まだ").substr(0, 12) + "|", next = std::string("変えた値は、").substr(0, 12) + "|", again = std::string("選んだ値は、").substr(0, 12) + "|";
+    TrainPair x(A, B);
+    prep(x, 14, 14, 0);
+    x.enter(); x.same(); x.go(60);
+    CHECK(hints(x, 0).empty());                                   // 始まってすぐは出さない
+    x.go(200);
+    CHECK(hints(x, 0) == game + theirs && hints(x, 1) == game + mine && stat(x, 0) == "通常");
+    set(x, 1); x.go(5);
+    CHECK(hints(x, 0) == theirs && hints(x, 1) == mine && stat(x, 0) == "選んだ値");
+    auto& m = x.g[1].m;                                            // 試合の途中で値を選んだ
+    x.c[1]->onToolAction(Action::ToggleTools, m, &m); goRow(*x.c[1], m, "トレーニングの個別設定"); x.c[1]->onToolKey(MenuKey::Enter, m, &m);
+    goRow(*x.c[1], m, "キャラクター");
+    for (int i = 0; i < 14; ++i) { bool f = false; for (auto& r : x.c[1]->toolsWindow().rows) f |= r.label == "得点"; if (f) break; x.c[1]->onToolKey(MenuKey::Right, m, &m); }
+    goRow(*x.c[1], m, "得点"); x.c[1]->onToolKey(MenuKey::Right, m, &m); x.go(5);
+    CHECK(hints(x, 1) == next);
+    x.enter(); x.same(); x.go(200);
+    CHECK(hints(x, 0).empty() && hints(x, 1).empty() && x.hook[0].ask(1, TrainPair::item("junpei_score")) == 0);
+    set(x, 2); x.go(5); CHECK(!hints(x, 0).empty()); set(x, 1);
+    {   // 相手がまだオンにしていない・個別設定の無いキャラどうし・ふつうの対戦
+        TrainPair y(A, ""); prep(y, 14, 14, 1); y.enter(); y.go(250); CHECK(hints(y, 0) == again && hints(y, 1).empty());
+        TrainPair z(A, B); prep(z, 0, 15, 0); z.enter(); z.go(250); CHECK(hints(z, 0).empty() && hints(z, 1).empty());
+        TrainPair w(A, B); prep(w, 14, 14, 0, 0); w.enter(); w.go(250); CHECK(hints(w, 0).empty() && hints(w, 1).empty());
+    }
+}
 TEST(net_delay_keeps_both_sides_in_sync) {
     for (int a = 0; a <= 6; ++a)
         for (int b : {0, 1, 2, 3, 6})

@@ -158,6 +158,7 @@ OnlineConfig OnlineConfig::fromIni(const Ini& ini, std::vector<std::string>* w) 
     addr("data", c.data);
     addr("session", c.session);
     addr("match", c.match);
+    addr("train_setting", c.trainSetting);
     addr("ping", c.ping);
     addr("pending", c.pending);
     addr("scene", c.scene);
@@ -169,6 +170,8 @@ OnlineConfig OnlineConfig::fromIni(const Ini& ini, std::vector<std::string>* w) 
     c.cardSkip = ini.getBool("online", "card_skip", false);
     if (const auto v = ini.getInt("online", "input_delay", -1); v >= 0 && v <= kDelayMax) c.inputDelay = delayCode(static_cast<int>(v));
     c.rematch = ini.getBool("online", "rematch", false);
+    c.trainSet = ini.getBool("online", "train_set", false);
+    c.trainValues = trainFromText(ini.get("online", "train_values"));
     c.joinNotice = ini.getBool("online", "join_notice", true);
     c.roomMods = ini.getBool("online", "room_mods", true);
     c.bgm = static_cast<int>(std::clamp<int64_t>(ini.getInt("online", "bgm", -1), -1, 0xFFF));
@@ -275,7 +278,7 @@ void OnlineInfo::tick(const IMemory& mem, double now, NetMeter& net, double samp
 
 void OnlineInfo::readBattle(const IMemory& mem, double now, NetMeter& net, double sampleHz) {
     const bool was = battle_;
-    battle_ = connected_ = player_ = duel_ = false;
+    battle_ = connected_ = player_ = duel_ = training_ = false;
     const Link before = link_;
     link_ = {};
     const auto match = resolve(cfg_.match, mem), room = resolve(cfg_.session, mem);
@@ -283,6 +286,7 @@ void OnlineInfo::readBattle(const IMemory& mem, double now, NetMeter& net, doubl
     connected_ = readAs<int32_t>(mem, *match + kMatchOn).value_or(0) != 0;
     battle_ = connected_ && readAs<int32_t>(mem, *match + kMatchRole).value_or(2) != 2;
     if (!battle_) return;
+    training_ = readAs<int32_t>(mem, *match + kMatchRole).value_or(0) == 1;
     if (was && wantLink_) link_ = before;  // 札が一瞬読めなくても、試合の間は同じ相手
     if (!was) {
         net.startMatch();

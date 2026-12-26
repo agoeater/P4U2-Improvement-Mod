@@ -27,6 +27,7 @@ add_library(p4im_core STATIC
   src/core/flow_log.cpp
   src/core/share.cpp
   src/core/net_delay.cpp
+  src/core/train_set.cpp
   src/core/join_notice.cpp
   src/core/room_mods.cpp
   src/core/rematch.cpp
@@ -77,6 +78,7 @@ if(WIN32)
     src/win/game_files.cpp
     src/win/jukebox.cpp
     src/win/room_ready.cpp
+    src/win/train_hook.cpp
     src/win/steam_net.cpp
     src/win/music_decode.cpp
     src/win/music_picker.cpp

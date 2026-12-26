@@ -1,4 +1,4 @@
-﻿P4U2 Improvement Mod  v21
+﻿P4U2 Improvement Mod  v22
 Para la versión de Steam de Persona 4 Arena Ultimax (no oficial)
 
 == Lee esto primero ==
@@ -44,6 +44,8 @@ Estas teclas no llegan al juego (por defecto el juego también usa TAB como STAR
 - Acciones del muñeco: golpes al levantarse, tras bloquear y tras recibir un golpe, incluidos los Burst
 - Hitboxes: en TAB > "Hitboxes", pulsa Enter para mostrar u ocultar por separado hurtboxes, cajas de ataque, cajas de
   colisión, alcance de agarre, la cruz en los pies y cada lado (1P, 2P). También puedes cambiar el borde y la opacidad.
+- Practicar retardo: en TAB > "Practicar retardo", tus controles en Entrenamiento se retrasan de 1 a 6 fotogramas (en línea
+  son 3 por defecto). Solo funciona en Entrenamiento.
 - Herramientas: pausa y avance de frame, estados guardados (4), guardar y editar grabaciones del muñeco, retroceder una
   repetición y tomar el control desde cualquier punto, ocultar la barra de vida, música, editor de colores, botones,
   V-Sync, reiniciar el juego
@@ -61,7 +63,7 @@ Las imágenes del menú HOME se crean con los archivos de tu propio juego la pri
 - Para usar una: TAB > Color > "Paleta" y elígela con izquierda/derecha. Se aplica al número de color
   actual.
 - Para crear una: cambia los colores en la misma pantalla y elige "Exportar". Obtienes un solo archivo .p4pl que puedes
-  compartir.
+  compartir. Izquierda/derecha cambia el valor del color de 1 en 1, y LB/RB de 10 en 10. Mantén pulsado para seguir.
 - También sirven los .hpl: nombre_00.hpl es el personaje, _01 la Persona, _02 a _07 los efectos.
 - Los .cfpl de BBCF no sirven (personajes y orden de colores distintos).
 - Fuera de un combate, elige antes el personaje y el número de color. Los colores también se
@@ -84,12 +86,13 @@ Las imágenes del menú HOME se crean con los archivos de tu propio juego la pri
 
 == En línea ==
 En los combates en línea, el mod solo cambia los colores que ves y la música que oyes. La duración de la pantalla versus, el
-retardo de entrada y la revancha automática solo cambian si los activas abajo.
+retardo de entrada, la revancha automática y los valores del personaje en el entrenamiento en línea solo cambian si los activas abajo.
 - Compartir: con un rival que tiene el mismo mod, se intercambian los colores y la "Música online" elegida en TAB. Si ambos
-  eligieron, suena la del jugador 1. Las canciones que no tienes no suenan. En TAB puedes dejar solo colores o apagarlo.
+  eligieron, suena la del jugador 1. Desde la v22, si ambos tienen la v22, también se envían los colores que pusiste
+  cambiando archivos del juego. Las canciones que no tienes no suenan. En TAB puedes dejar solo colores o apagarlo.
 - Para ello, el mod envía al rival un único mensaje corto que dice que usas el mod. Su ID de Steam solo sirve de dirección;
   su ID nunca se muestra y su nombre nunca se guarda. Con "Compartir" en No y "Pantalla versus" en Mostrar, "Retardo de entrada" por defecto
-  "Revancha" en No usar y "Con este mod" desactivado, no se envía nada.
+  "Revancha" en No usar, "Práctica: personaje" por defecto y "Con este mod" desactivado, no se envía nada.
 - Pantalla versus (apagado por defecto, experimental): elige Saltar en TAB para saltarla automáticamente. Solo funciona en
   combates de jugadores con solo dos personas en la sala, cuando el rival también usa la v18 o posterior en Saltar. Los dos
   avanzan a la vez cuando ambos terminan de cargar.
@@ -103,8 +106,14 @@ retardo de entrada y la revancha automática solo cambian si los activas abajo.
   con la v20 o posterior. Si ambos eligen "Sí", el mod avanza la pantalla de resultados, marca "listo" en la sala y confirma el
   mismo personaje y color en la selección, detrás de una pantalla de "Revancha". Elige "Sí, y guardar la repetición" para
   conservarla ("Sí" sola no la guarda). Confirmar y Cancelar son los mismos botones que en los menús del juego. Para tomar el
-  control, pulsa Cancelar en la sala, o una dirección o cualquier botón que no sea Confirmar en la selección. No funciona en
+  control, pulsa Cancelar en la sala o en la selección de personaje. No funciona en
   combates clasificatorios ni en salas con tres o más personas.
+- Práctica: personaje (por defecto el del juego, experimental): al activar los ajustes por personaje en el entrenamiento en línea,
+  el juego usa valores fijos (por ejemplo, 55 puntos para Junpei). En TAB > "Práctica: personaje" eliges los valores de tu
+  personaje. Solo funciona en combates de jugadores con solo dos personas en la sala, cuando el otro jugador también usa la v22 o
+  posterior con "Elegir valores" activado. Él o ella elige los de su personaje. Elige antes de la selección de personaje y activa
+  también los ajustes por personaje en las opciones de entrenamiento del juego. Si no se aplican, el panel de arriba a la
+  izquierda dice por qué.
 - Con este mod (activado por defecto, experimental): en las salas de combate de jugadores, el panel de arriba a la izquierda (F1) y TAB
   muestran los nombres de quienes tienen este mod. Para saberlo, el mod envía a todos en la sala, incluidos los espectadores, un
   mensaje corto que dice que lo usas, así que ellos también lo ven. Necesitan la v21 o posterior con esta opción activada (quienes

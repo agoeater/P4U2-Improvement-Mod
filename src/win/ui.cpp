@@ -302,11 +302,11 @@ void drawHitboxes(Overlay& o, const std::vector<ScreenRect>& rects, const std::v
         return {col.hurt, col.hurtEdge};
     };
     for (auto& r : rects)
-        if (const auto c = scaleAlpha(pick(r).first, col.fill); c >> 24) o.fill(r.left, r.top, r.right, r.bottom, c);
+        if (const auto c = scaleAlpha(pick(r).first, r.spent ? 0 : col.fill); c >> 24) o.fill(r.left, r.top, r.right, r.bottom, c);
     const float line = std::max(1.f, std::round(static_cast<float>(col.line) * s));
     for (auto& r : rects) {
         const float n = std::max(1.f, std::min(line, std::floor(std::min(r.right - r.left, r.bottom - r.top) / 2)));  // 小さい判定が枠だけにならないように
-        const auto c = pick(r).second;
+        const auto c = scaleAlpha(pick(r).second, r.spent ? 45 : 100);
         o.fill(r.left, r.top, r.right, r.top + n, c);
         o.fill(r.left, r.bottom - n, r.right, r.bottom, c);
         o.fill(r.left, r.top + n, r.left + n, r.bottom - n, c);

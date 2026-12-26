@@ -1,5 +1,6 @@
 #include "pad.hpp"
 
+#include "../core/input_delay.hpp"
 #include "../core/input_log.hpp"
 #include "../core/recording.hpp"
 
@@ -41,6 +42,16 @@ bool autoPressed(uint32_t idx) {
     const uint64_t t = idx < 32 && (g_autoBit.load() >> idx & 1) ? g_autoUntil.load() : 0;
     return t && GetTickCount64() < t;
 }
+std::atomic<bool> g_hold{false};
+std::atomic<int> g_delay{0};
+struct { void* self; DelayLine line; } g_lines[12];  // 機器ごと。ゲームが機器を読むスレッドだけが触る
+bool delayed(void* self, uint32_t idx, bool now) {
+    for (auto& d : g_lines) {
+        if (!d.self) d.self = self;
+        if (d.self == self) return d.line.read(idx, now, g_delay);
+    }
+    return now;
+}
 constexpr uint32_t kLastButton = 25;  // SELECT。ここまで読んだら 1 台ぶんがそろう
 void writeSink(uint32_t idx);
 
@@ -68,13 +79,15 @@ uint32_t hookOther(void* self, uint32_t idx) {
         break;
     }
     writeSink(idx);
+    const uint32_t out = delayed(self, idx, r != 0) ? (r ? r : 1) : 0;
     if (g_blocked) return 0;
+    if (g_hold) return N == kKeyboard && autoPressed(idx) ? 1 : 0;
     if (g_otherDrain) {  // 閉じた後、全部離されるまで渡さない
         if (r) g_otherHeld = true;
         return 0;
     }
     if constexpr (N == kKeyboard) { if (autoPressed(idx)) return 1; }
-    return r;
+    return out;
 }
 
 uint32_t held() {
@@ -124,13 +137,15 @@ uint32_t hookPadRead(void* self, uint32_t idx) {
         }
     }
     writeSink(idx);
+    const uint32_t out = delayed(self, idx, r != 0) ? (r ? r : 1) : 0;
     if (g_blocked) return 0;
+    if (g_hold) return autoPressed(idx) ? 1 : 0;
     if (g_gameDrain) {
         if (gameHeld() == 0) g_gameDrain = false;
         else return 0;
     }
     if (autoPressed(idx)) return 1;
-    return r;
+    return out;
 }
 }  // namespace
 
@@ -239,6 +254,13 @@ void setPadBlocked(bool blocked) {
     else if (!blocked && g_otherDrain && !g_otherHeld.exchange(false)) g_otherDrain = false;  // 1 フレームの間、何も押されていない
     g_blocked = blocked;
 }
+
+void setPadHold(bool hold) {
+    if (g_hold && !hold) g_gameDrain = g_otherDrain = g_otherHeld = true;
+    g_hold = hold;
+}
+
+void setInputDelay(int frames) { g_delay = frames; }
 
 uint32_t padButtons() { return held(); }
 

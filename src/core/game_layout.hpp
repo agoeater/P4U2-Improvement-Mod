@@ -50,6 +50,7 @@ struct PlayerLayout {
     FieldSpec posX, posY, facing, hp;
     int64_t facingRightValue = 0;  // facing がこの値なら右向き
     FieldSpec actionable, hitstun, blockstun;
+    FieldSpec stateName, attackReady;  // 今の動きの名前（文字列の場所）・技を出せる印（ダッシュ中の判断に使う）
     std::vector<FieldSpec> invuln, invulnThrow, invulnPoint;  // どれか 1 つでも成り立てば、その種類の無敵
 };
 
@@ -90,6 +91,25 @@ struct EntityLayout {
     FieldSpec owner;   // 持ち主のキャラのデータへのポインタ（例 "0x280:u64"）。飛び道具の攻撃判定を持ち主の「攻撃判定が出ている」に数える
 };
 
+// ゲームが判定の位置を決めるときに見る、オブジェクトどうしのつながりと、判定が効いている印。
+// ペルソナや技の部品は、くっついている相手からの位置・相手の向きで動くことがある
+struct ObjectLayout {
+    bool configured = false;
+    FieldSpec isChar;                          // 0 以外ならキャラ本体
+    FieldSpec parent, parentCenter;            // 位置を足す相手（parentCenter の縦は体の中心から）
+    FieldSpec holder, held, heldFollow;        // つかんでいる相手。held と heldFollow が両方成り立つときだけ位置を足す
+    FieldSpec faceLink, scaleLink, rotLink;    // 向き・大きさは、たどった先頭のもの。回転は全部足す
+    FieldSpec scaleX, scaleY, rot;             // 1000 = 等倍、1000 = 1 度
+    FieldSpec boxLink;                         // 判定を借りている相手
+    FieldSpec centerStand, centerCrouch, centerLow, centerAir, centerNear;  // キャラの体の中心の高さ
+    FieldSpec air, crouch, low;                // 中心の高さの選び方（この順）
+    FieldSpec hitState, hitOn, hitOff;         // 攻撃判定が効く条件（hitState と hitOn が成り立ち、hitOff が成り立たない）
+    FieldSpec hits, hitsMax;                   // 当てた回数・当てられる回数
+    FieldSpec hitList;                         // もう当てた相手の一覧（ポインタが hits 個。載っている相手には、もう当たらない）
+    FieldSpec hurtOff;                         // 成り立つと、攻撃が当たらない
+    FieldSpec tall;                            // 負なら、体の中心を 200 上にする（キャラ本体以外）
+};
+
 struct CameraLayout {
     GlobalValue x, y, zoom;
     bool zoomInverse = false;  // 値が「カメラの距離」（大きいほど引き）なら true。ズーム = 1 / 値
@@ -106,6 +126,7 @@ struct GameLayout {
     CameraLayout camera;
     PushLayout push;
     ComboLayout combo;
+    ObjectLayout object;
 
     static GameLayout fromIni(const Ini& ini, std::vector<std::string>* warnings);
 };
@@ -144,6 +165,13 @@ private:
     std::vector<Box> readBoxList(const IMemory& mem, uint64_t base, const FieldSpec& ptr,
                                  const FieldSpec& count, BoxKind kind) const;
     void addPushBoxes(const IMemory& mem, PlayerState& ps) const;
+    // 位置・向き・大きさ・回転を、つながりをたどって決める
+    double objectPos(const IMemory& mem, uint64_t base, bool vertical, int depth = 0) const;
+    void placeObject(const IMemory& mem, uint64_t base, CharSnapshot& s) const;
+    void shapeBoxes(const IMemory& mem, uint64_t base, std::vector<Box>& boxes) const;
+    enum class HitUse { Off, On, Spent };
+    HitUse hitUse(const IMemory& mem, uint64_t base, uint64_t foe) const;   // 攻撃判定が、相手に効いているか
+    bool canBeHit(const IMemory& mem, uint64_t base) const;
     std::optional<ComboInfo> readCombo(const IMemory& mem, uint64_t base) const;
     PlayerState readPlayer(const IMemory& mem, const AddrExpr& where, bool readBoxes) const;
     GameLayout L_;

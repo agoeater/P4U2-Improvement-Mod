@@ -1,4 +1,4 @@
-﻿P4U2 Improvement Mod  v21
+﻿P4U2 Improvement Mod  v22
 For the Steam version of Persona 4 Arena Ultimax (unofficial)
 
 == Read this first ==
@@ -44,6 +44,8 @@ These keys are not passed to the game (by default the game also uses TAB as STAR
 - Dummy actions: moves on wake-up, after blocking and after being hit, including Bursts
 - Hitbox display: press Enter on TAB > "Hitboxes" to show or hide hurtboxes, attack boxes, push boxes, throw range and the
   cross at the feet one by one, and 1P or 2P separately. You can also change the outline width and fill opacity.
+- Practice delay: TAB > "Practice delay" delays your own inputs by 1 to 6 frames in Training Mode, so you can get used to
+  online play (the online default is 3). It works only in Training Mode.
 - Tools: pause and frame step, save states (4), saving and editing dummy recordings, rewinding a replay and taking
   control from any point, hiding the life gauge, music, color editor, button assignment, V-Sync, restarting the game
 - Skip the versus screen with a button (offline)
@@ -59,6 +61,7 @@ The pictures in the HOME menu are made from your own game files the first time y
 - To use one: press TAB > Color > "Palette" and pick it with left/right. It applies to the current
   color number.
 - To make one: change the colors on the same screen and choose "Export". You get a single .p4pl file you can share.
+  Left/right changes a color value by 1, and LB/RB by 10. Hold the key to keep going.
 - .hpl files work too: name_00.hpl is the character, _01 the Persona, _02 to _07 the effects.
 - BBCF .cfpl files can't be used (different characters and color layout).
 - Outside a match, pick the character and color number first. Colors also show in online
@@ -80,12 +83,12 @@ The pictures in the HOME menu are made from your own game files the first time y
 
 == Online ==
 In online matches the mod changes only the colors you see and the music you hear. The length of the versus screen, the
-input delay and automatic rematches change only if you turn those on below.
+input delay, automatic rematches and the character values in online training change only if you turn those on below.
 - Sharing: with an opponent who has the same mod, you exchange colors and the "Match music" chosen in TAB. If both picked
-  a song, player 1's song plays. Songs you don't own are not played. "Sharing" in TAB can be set to colors only or off.
+  a song, player 1's song plays. From v22 on, colors you added by replacing game files are sent too, if both have v22. Songs you don't own are not played. "Sharing" in TAB can be set to colors only or off.
 - To do this, the mod sends your opponent one short "I have this mod" message. Their Steam ID is used only as the address;
   their ID is never shown and their name is never saved. With "Sharing" off, "Versus screen" on Show,
-  "Input delay" on Game default, "Rematch" on Don't use and "Mod users" on Off, nothing is sent.
+  "Input delay" on Game default, "Rematch" on Don't use, "Training: character" on Game default and "Mod users" on Off, nothing is sent.
 - Versus screen (off by default, experimental): set it to Skip in TAB to skip the versus screen automatically. It works only in
   player matches with just two people in the room, when your opponent also has v18 or later set to Skip. Both sides move on
   together once both have finished loading.
@@ -98,8 +101,13 @@ input delay and automatic rematches change only if you turn those on below.
   It works only in player matches with just two people in the room, when your opponent also has it on with v20 or later.
   If both choose "Yes", the mod moves past the results screen, readies up in the room and confirms the same character and color
   in character select, behind a "Rematch" screen. Pick "Yes, and save the replay" to keep the replay ("Yes" alone does not
-  save it). Confirm and Cancel are the same buttons as in the game's menus. To take over, press Cancel in the room, or any
-  direction or button other than Confirm in character select. Not available in ranked matches or rooms with three or more people.
+  save it). Confirm and Cancel are the same buttons as in the game's menus. To take over, press Cancel in the room or in
+  character select. Not available in ranked matches or rooms with three or more people.
+- Training: character (game default at first, experimental): when you turn on the character-specific setting in online training,
+  the game uses fixed values (for example, 55 points for Junpei). TAB > "Training: character" lets you choose the values for your
+  own character. It works only in player matches with just two people in the room, when the other player also has v22 or later
+  with "Choose values" on. They choose the values for their character. Choose before character select, and also turn on the
+  character-specific setting in the game's training options. If it isn't working, the panel at the top left says why.
 - Mod users (on by default, experimental): in player match rooms, the panel at the top left (F1) and TAB list the names of the people
   who have this mod. To find out, the mod sends everyone in the room, spectators included, a short "I have this mod" message, so
   they can see that you have it too. They need v21 or later with this turned on (people with v18 to v20 show up once you play

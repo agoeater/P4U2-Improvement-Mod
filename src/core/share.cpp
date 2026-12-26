@@ -9,8 +9,8 @@ namespace p4im {
 namespace {
 constexpr char kMagic[4] = {'P', '4', 'I', 'M'};
 constexpr uint8_t kVersion = 1;
-enum : uint8_t { kHello = 1, kWelcome, kLook, kPalette, kBgm, kCard, kDelay, kDelayRound, kRematch };
-constexpr int kHelloTries = 5, kMaxLooks = 30, kMaxReceived = 2000, kPerTick = 16, kColorMax = 32, kMaxCards = 60, kMaxDelays = 1000;
+enum : uint8_t { kHello = 1, kWelcome, kLook, kPalette, kBgm, kCard, kDelay, kDelayRound, kRematch, kTrain, kTrainState, kSums, kWant };
+constexpr int kHelloTries = 5, kMaxLooks = 30, kMaxReceived = 2000, kPerTick = 16, kColorMax = 32, kMaxCards = 60, kMaxDelays = 1500, kMaxTrains = 500, kMaxExtras = 60;
 constexpr size_t kMaxQueue = 16;
 constexpr double kLookGap = 2, kPieceGap = 0.1;  // 対戦の通信をふさがないよう、1 KB ずつ間を空けて送る
 
@@ -28,6 +28,12 @@ std::string message(uint8_t type, const std::string& body = "") {
 }
 }  // namespace
 
+uint32_t paletteSum(const PaletteColors& c) {
+    uint32_t h = 0x811C9DC5u;
+    for (uint32_t v : c) h = (h ^ v) * 0x01000193u, h ^= h >> 15;
+    return h ? h : 1;
+}
+
 void Share::reset() {
     const uint16_t serial = serial_;  // 通し番号だけは続ける（前の試合の残りと混ざらないように）
     *this = Share{};
@@ -42,6 +48,8 @@ void Share::handle(const std::string& b, double) {
             if (n) return;
             modded_ = welcomeDue_ = lookDue_ = bgmDue_ = true;
             card_ = cardSent_ = rematch_ = rematchSent_ = 0;
+            sumsSent_.reset();
+            wantSent_.reset();
             break;
         case kWelcome:
             if (n || modded_) return;
@@ -92,6 +100,39 @@ void Share::handle(const std::string& b, double) {
             if (n != 3 || rounds_.size() >= kMaxQueue) return;
             rounds_.push_back({get<uint8_t>(b, 8), get<uint8_t>(b, 9), get<uint8_t>(b, 10)});
             break;
+        case kTrain: {
+            if (n != 6 + kTrainItems || trainNotes_.size() >= kMaxQueue) return;
+            TrainNote t;
+            t.nonce = get<uint8_t>(b, 8);
+            std::memcpy(t.values.data(), b.data() + 9, kTrainItems);
+            t.seenNonce = get<uint8_t>(b, 9 + kTrainItems);
+            t.seenHash = get<uint32_t>(b, 10 + kTrainItems);
+            trainNotes_.push_back(t);
+            break;
+        }
+        case kTrainState: {
+            if (n != 6 || trainStates_.size() >= kMaxQueue) return;
+            const int s = get<uint8_t>(b, 13);
+            trainStates_.push_back({get<uint8_t>(b, 8), get<uint32_t>(b, 9), s <= 3 ? static_cast<TrainState>(s) : TrainState::None});
+            break;
+        }
+        case kSums: {
+            if (n != 2 + 4 * kPaletteSlots) return;
+            LookSums s;
+            s.chara = get<uint8_t>(b, 8);
+            s.color = get<uint8_t>(b, 9);
+            if (s.chara >= kCharaCount || s.color >= kColorMax) return;
+            for (size_t i = 0; i < s.sum.size(); ++i) s.sum[i] = get<uint32_t>(b, 10 + 4 * i);
+            peerSums_ = s;
+            break;
+        }
+        case kWant: {
+            if (n != 4) return;
+            const LookWant w{get<uint8_t>(b, 8), get<uint8_t>(b, 9), get<uint16_t>(b, 10)};
+            if (w.chara >= kCharaCount || w.color >= kColorMax || w.mask >= 1 << kPaletteSlots) return;
+            peerWant_ = w;
+            break;
+        }
         default: return;
     }
     if (coming_ && comingMask_ == 0) { look_ = std::move(coming_); coming_.reset(); }  // 全部そろってから使う
@@ -109,6 +150,41 @@ void Share::postDelayRound(const DelayRound& r) {
     std::string s;
     for (uint8_t v : {r.nonce, r.round, r.value}) put(s, v);
     out_.push_back(message(kDelayRound, s));
+}
+
+void Share::postTrain(const TrainNote& t) {
+    if (!modded_ || out_.size() >= kMaxQueue || trains_ >= kMaxTrains) return;
+    ++trains_;
+    std::string s;
+    put(s, t.nonce);
+    s.append(reinterpret_cast<const char*>(t.values.data()), t.values.size());
+    put(s, t.seenNonce);
+    put(s, t.seenHash);
+    out_.push_back(message(kTrain, s));
+}
+
+void Share::postTrainState(const TrainStateNote& t) {
+    if (!modded_ || out_.size() >= kMaxQueue || trains_ >= kMaxTrains) return;
+    ++trains_;
+    std::string s;
+    put(s, t.nonce);
+    put(s, t.hash);
+    put(s, static_cast<uint8_t>(t.state));
+    out_.push_back(message(kTrainState, s));
+}
+
+std::optional<TrainNote> Share::takeTrain() {
+    if (trainNotes_.empty()) return std::nullopt;
+    const auto n = trainNotes_.front();
+    trainNotes_.pop_front();
+    return n;
+}
+
+std::optional<TrainStateNote> Share::takeTrainState() {
+    if (trainStates_.empty()) return std::nullopt;
+    const auto n = trainStates_.front();
+    trainStates_.pop_front();
+    return n;
 }
 
 std::optional<DelayNote> Share::takeDelay() {
@@ -159,6 +235,25 @@ void Share::tick(double now, ShareTransport& net, uint64_t peer, const ShareLook
         nextPiece_ = now + kPieceGap;
         if (net.send(peer_, message(kBgm, body))) { bgmDue_ = false; bgmSent_ = bgm; }
         return;
+    }
+    if (mine && extras_ < kMaxExtras && now >= nextPiece_) {  // カラーを共有しているときだけ
+        std::string body;
+        if (sums_ && sums_->chara >= 0 && !(sumsSent_ == sums_)) {
+            put(body, static_cast<uint8_t>(sums_->chara));
+            put(body, static_cast<uint8_t>(sums_->color));
+            for (uint32_t v : sums_->sum) put(body, v);
+            nextPiece_ = now + kPieceGap;
+            if (net.send(peer_, message(kSums, body))) { sumsSent_ = sums_; ++extras_; }
+            return;
+        }
+        if (want_ && want_->chara >= 0 && !(wantSent_ == want_) && (want_->mask || wantSent_)) {
+            put(body, static_cast<uint8_t>(want_->chara));
+            put(body, static_cast<uint8_t>(want_->color));
+            put(body, want_->mask);
+            nextPiece_ = now + kPieceGap;
+            if (net.send(peer_, message(kWant, body))) { wantSent_ = want_; ++extras_; }
+            return;
+        }
     }
     if (nextSlot_ >= kPaletteSlots && mine && (lookDue_ || !sending_ || !(*sending_ == *mine)) && looksSent_ < kMaxLooks && now >= nextLook_) {
         uint16_t mask = 0;

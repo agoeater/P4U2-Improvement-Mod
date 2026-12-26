@@ -24,6 +24,10 @@ uint32_t keyboardGameBits();
 void setReservedKeys(const std::vector<int>& vks);
 // このボタン（ゲームの入力のビット 1 つ）を押していることにする。0 なら何も押さない（再戦のときだけ。毎フレーム呼び直さないと 0.1 秒で切れる）
 void setAutoPress(uint32_t bit);
+// 本人の入力をゲームに渡さない（setAutoPress は通す。再戦のキャラ選択だけ）。やめたあとは、全部離されるまで渡さない
+void setPadHold(bool hold);
+// ゲームに伝える入力を、このフレーム数だけ遅らせる（トレーニングの練習用。0 = 遅らせない）。mod の画面の操作は遅れない
+void setInputDelay(int frames);
 // 読み取った入力を、パッドを読むたびにこの場所へ書く（録画と同じ形。リプレイの操作用。nullptr で止める）。
 // 描画を待たずに書くので、入力が 1 フレーム遅れない
 void setInputSink(uint16_t* p);

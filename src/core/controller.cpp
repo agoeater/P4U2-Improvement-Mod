@@ -385,9 +385,9 @@ void Controller::toggleCharMenu(const IMemory& mem) {
 
 void Controller::switchMenu(const IMemory& mem) {
     if (updateOpen_) return;
-    if (toolsOpen_ && (editor_.open() || padPage_ || colorPage_ || hitPage_)) {  // 下のページからは、ツールの画面に戻る
+    if (toolsOpen_ && (editor_.open() || padPage_ || colorPage_ || hitPage_ || trainPage_)) {  // 下のページからは、ツールの画面に戻る
         editor_.cancel();
-        padPage_ = colorPage_ = hitPage_ = false;
+        padPage_ = colorPage_ = hitPage_ = trainPage_ = false;
         padAssign_ = -1;
         return;
     }
@@ -548,6 +548,10 @@ UiWindow Controller::panelWindow() const {
             if (share_.connected()) stat(tr("共有"), tr("相手も同じ mod です"), Tone::Good, peerColorText());
             if (delay_.failed()) stat(tr("入力遅延"), "3 F", Tone::Warn, tr("そろわなかったので 3F"));
             else if (delay_.agreed()) stat(tr("入力遅延"), std::to_string(delayFrames(delay_.locked() && delay_.current() ? delay_.current() : delay_.agreed())) + " F", Tone::Good, tr("2 人とも同じ"));
+            if (train_.failed()) stat(tr("個別設定"), tr("ゲームのまま"), Tone::Warn, tr("相手とそろいませんでした"));
+            else if (trainGameOff_) stat(tr("個別設定"), tr("通常"), Tone::Warn, tr("ゲーム側の設定"));
+            else if (train_.used()) stat(tr("個別設定"), tr("選んだ値"), Tone::Good, tr("2 人とも使っています"));
+            for (const char* h : trainHints_) note(tr(h), Tone::Warn);
         }
         else if (mods_.inRoom() && mods_.others()) {
             const int n = static_cast<int>(mods_.names().size());
@@ -557,6 +561,7 @@ UiWindow Controller::panelWindow() const {
         else if (!online_.loaded() && s_.online.configured()) note(tr("オンラインに入ると、段位・カラーと回線が出ます"));
     }
     if (perm_.overlay) {
+        if (perm_.category == ModeCategory::Training && perm_.trainingWrites && s_.tools.practiceDelay) stat(tr("入力遅延"), std::to_string(s_.tools.practiceDelay) + " F", Tone::Good, tr("トレーニングだけ"));
         if (view_.frameMeter) {
             if (!frame_.players[0].frameFlagsKnown) {
                 stat(tr("フレーム"), tr("未設定"), Tone::Dim, "[players] actionable");

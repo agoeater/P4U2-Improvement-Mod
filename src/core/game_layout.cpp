@@ -1,6 +1,8 @@
 #include "game_layout.hpp"
 #include "i18n.hpp"
 
+#include <set>
+#include <map>
 #include <algorithm>
 #include <cmath>
 #include <cstring>
@@ -132,11 +134,25 @@ GameLayout GameLayout::fromIni(const Ini& ini, std::vector<std::string>* w) {
     P.actionable = fieldFrom(ini, "players", "actionable", w);
     P.hitstun = fieldFrom(ini, "players", "hitstun", w);
     P.blockstun = fieldFrom(ini, "players", "blockstun", w);
+    P.stateName = fieldFrom(ini, "players", "state_name", w);
+    P.attackReady = fieldFrom(ini, "players", "attack_ready", w);
     P.invuln = fieldsFrom(ini, "players", "invuln", w);
     P.invulnThrow = fieldsFrom(ini, "players", "invuln_throw", w);
     P.invulnPoint = fieldsFrom(ini, "players", "invuln_point", w);
 
     auto& U = L.push;
+    {
+        auto& O = L.object;
+        const std::pair<FieldSpec*, const char*> keys[] = {
+            {&O.isChar, "is_char"}, {&O.parent, "parent"}, {&O.parentCenter, "parent_center"}, {&O.holder, "holder"}, {&O.held, "held"},
+            {&O.heldFollow, "held_follow"}, {&O.faceLink, "face_link"}, {&O.scaleLink, "scale_link"}, {&O.rotLink, "rot_link"},
+            {&O.scaleX, "scale_x"}, {&O.scaleY, "scale_y"}, {&O.rot, "rot"}, {&O.boxLink, "box_link"}, {&O.centerStand, "center_stand"},
+            {&O.centerCrouch, "center_crouch"}, {&O.centerLow, "center_low"}, {&O.centerAir, "center_air"}, {&O.centerNear, "center_near"},
+            {&O.air, "air"}, {&O.crouch, "crouch"}, {&O.low, "low"}, {&O.hitState, "hit_state"}, {&O.hitOn, "hit_on"}, {&O.hitOff, "hit_off"},
+            {&O.hits, "hits"}, {&O.hitsMax, "hits_max"}, {&O.hitList, "hit_list"}, {&O.hurtOff, "hurt_off"}, {&O.tall, "tall"}};
+        O.configured = true;
+        for (auto& k : keys) { *k.first = fieldFrom(ini, "object", k.second, w); O.configured = O.configured && k.first->valid; }
+    }
     U.width = fieldFrom(ini, "push", "width", w);
     U.up = fieldFrom(ini, "push", "up", w);
     U.down = fieldFrom(ini, "push", "down", w);
@@ -225,6 +241,81 @@ std::vector<Box> GameReader::readBoxList(const IMemory& mem, uint64_t base, cons
     return out;
 }
 
+namespace {
+constexpr int kMaxLinks = 8;  // たどる深さ（壊れた値で回り続けないため）
+double num(const IMemory& m, const FieldSpec& f, uint64_t b) { auto v = f.read(m, b); return v && std::isfinite(*v) ? *v : 0; }
+bool on(const IMemory& m, const FieldSpec& f, uint64_t b) { return f.test(m, b).value_or(false); }
+uint64_t link(const IMemory& m, const FieldSpec& f, uint64_t b) { return readPtr(m, b + static_cast<uint64_t>(f.offset)); }
+}
+
+double GameReader::objectPos(const IMemory& mem, uint64_t base, bool vertical, int depth) const {
+    const auto& O = L_.object;
+    const double own = num(mem, vertical ? L_.players.posY : L_.players.posX, base);
+    if (!O.configured || depth >= kMaxLinks) return own;
+    if (const uint64_t p = link(mem, O.parent, base)) return own + objectPos(mem, p, vertical, depth + 1);
+    if (const uint64_t p = link(mem, O.parentCenter, base)) {
+        double v = own + objectPos(mem, p, vertical, depth + 1);
+        if (!vertical) return v;
+        if (!on(mem, O.isChar, p)) return num(mem, O.tall, p) < 0 ? v + 200000 : v;
+        if (on(mem, O.air, p)) return v + (num(mem, O.centerAir, p) + num(mem, O.centerNear, p)) / 2;
+        return v + num(mem, on(mem, O.crouch, p) ? O.centerCrouch : on(mem, O.low, p) ? O.centerLow : O.centerStand, p);
+    }
+    if (on(mem, O.held, base) && on(mem, O.heldFollow, base))
+        if (const uint64_t p = link(mem, O.holder, base)) return own + objectPos(mem, p, vertical, depth + 1);
+    return own;
+}
+
+void GameReader::placeObject(const IMemory& mem, uint64_t base, CharSnapshot& s) const {
+    s.posX = objectPos(mem, base, false);
+    s.posY = objectPos(mem, base, true);
+    uint64_t from = base;
+    if (L_.object.configured)
+        for (int i = 0; i < kMaxLinks; ++i) { const uint64_t p = link(mem, L_.object.faceLink, from); if (!p) break; from = p; }
+    if (auto f = L_.players.facing.read(mem, from)) s.facingRight = static_cast<int64_t>(*f) == L_.players.facingRightValue;
+}
+
+void GameReader::shapeBoxes(const IMemory& mem, uint64_t base, std::vector<Box>& boxes) const {
+    const auto& O = L_.object;
+    if (!O.configured || boxes.empty()) return;
+    uint64_t root = base, r = base;
+    for (int i = 0; i < kMaxLinks; ++i) { const uint64_t p = link(mem, O.scaleLink, root); if (!p) break; root = p; }
+    const auto rx = O.scaleX.read(mem, root), ry = O.scaleY.read(mem, root);
+    const double sx = rx ? *rx / 1000 : 1, sy = ry ? *ry / 1000 : 1;
+    double deg = 0;
+    for (int i = 0; i < kMaxLinks && r; ++i) { deg += num(mem, O.rot, r); r = link(mem, O.rotLink, r); }
+    deg = std::fmod(deg / 1000, 360);
+    if (deg < 0) deg += 360;
+    for (auto& b : boxes) {
+        b.x *= sx; b.w *= sx; b.y *= sy; b.h *= sy;
+        if (b.w < 0) { b.x += b.w; b.w = -b.w; }
+        if (b.h < 0) { b.y += b.h; b.h = -b.h; }
+        if (deg == 0) continue;
+        // ゲームは四角の中心だけを回し、四角は縦横のまま（横倒しに近い角度なら、縦と横を入れ替える）
+        const double a = deg * 3.14159265358979323846 / 180, cx = b.x + b.w / 2, cy = -(b.y + b.h / 2);
+        const double nx = cx * std::cos(a) - cy * std::sin(a), ny = cy * std::cos(a) + cx * std::sin(a);
+        if ((deg >= 45 && deg < 135) || deg >= 225) std::swap(b.w, b.h);
+        b.x = nx - b.w / 2;
+        b.y = -ny - b.h / 2;
+    }
+}
+
+GameReader::HitUse GameReader::hitUse(const IMemory& mem, uint64_t base, uint64_t foe) const {
+    const auto& O = L_.object;
+    if (!O.configured) return HitUse::On;
+    const auto st = O.hitState.test(mem, base), ok = O.hitOn.test(mem, base), off = O.hitOff.test(mem, base);
+    const auto n = O.hits.read(mem, base), max = O.hitsMax.read(mem, base);
+    if (!st || !ok || !off || !n || !max) return HitUse::On;  // 読めないときは、出すほうにする
+    if (!*st || !*ok || *off || *max <= 0) return HitUse::Off;
+    for (int i = 0; foe && i < *n && i < 32; ++i)
+        if (readPtr(mem, base + static_cast<uint64_t>(O.hitList.offset) + 8ull * static_cast<uint64_t>(i)) == foe) return HitUse::Spent;
+    return *n < *max ? HitUse::On : HitUse::Spent;
+}
+
+bool GameReader::canBeHit(const IMemory& mem, uint64_t base) const {
+    const auto& O = L_.object;
+    return !O.configured || !on(mem, O.hurtOff, base);
+}
+
 // 押し合い判定と、当たる距離が決まっている技（投げ）の届く範囲を足す
 void GameReader::addPushBoxes(const IMemory& mem, PlayerState& ps) const {
     const auto& U = L_.push;
@@ -275,11 +366,17 @@ PlayerState GameReader::readPlayer(const IMemory& mem, const AddrExpr& where, bo
     ps.snap.valid = true;
     ps.snap.posX = *x;
     ps.snap.posY = *y;
-    if (auto f = P.facing.read(mem, *base)) ps.snap.facingRight = static_cast<int64_t>(*f) == P.facingRightValue;
-    if (auto hp = P.hp.read(mem, *base)) ps.hp = static_cast<int64_t>(*hp);
+    placeObject(mem, *base, ps.snap);
+    if (auto hp = P.hp.read(mem, *base)) ps.frame.hp = ps.hp = static_cast<int64_t>(*hp);
     if (auto a = P.actionable.test(mem, *base)) { ps.frame.actionable = *a; ps.frameFlagsKnown = true; }
     if (auto h = P.hitstun.test(mem, *base)) ps.frame.hitstun = *h;
     if (auto b = P.blockstun.test(mem, *base)) ps.frame.blockstun = *b;
+    if (P.stateName.valid && P.attackReady.valid) {
+        static constexpr char kDash[] = "CmnActFDash";  // CmnActFDashStop も
+        char name[sizeof kDash - 1];
+        ps.frame.dashing = mem.read(*base + static_cast<uint64_t>(P.stateName.offset), name, sizeof name) && std::memcmp(name, kDash, sizeof name) == 0;
+        ps.frame.dashReady = ps.frame.dashing && P.attackReady.test(mem, *base).value_or(false);
+    }
     if (anyOf(P.invuln, mem, *base)) ps.frame.invulnerable |= kInvAll;
     if (anyOf(P.invulnThrow, mem, *base)) ps.frame.invulnerable |= kInvThrow;
     if (anyOf(P.invulnPoint, mem, *base)) ps.frame.invulnerable |= kInvPoint;
@@ -290,6 +387,11 @@ PlayerState GameReader::readPlayer(const IMemory& mem, const AddrExpr& where, bo
     if (readBoxes && L_.boxes.configured) {
         auto hurt = readBoxList(mem, *base, L_.boxes.hurtPtr, L_.boxes.hurtCount, BoxKind::Hurt);
         auto hit = readBoxList(mem, *base, L_.boxes.hitPtr, L_.boxes.hitCount, BoxKind::Hit);
+        const auto use = hitUse(mem, *base, resolve(&where == &P.p1 ? P.p2 : P.p1, mem).value_or(0));
+        if (use == HitUse::Off) hit.clear();
+        for (auto& b : hit) b.spent = use == HitUse::Spent;
+        shapeBoxes(mem, *base, hurt);
+        shapeBoxes(mem, *base, hit);
         ps.frame.hitboxActive = !hit.empty();
         ps.snap.boxes = std::move(hurt);
         ps.snap.boxes.insert(ps.snap.boxes.end(), hit.begin(), hit.end());
@@ -312,6 +414,30 @@ GameFrame GameReader::read(const IMemory& mem, bool readBoxes) const {
 
     if (readBoxes && L_.entities.configured && L_.boxes.configured) {
         if (auto list = resolve(L_.entities.list, mem)) {
+            // 判定を貸しているオブジェクト（自分では当たらなくても、借りているほうの判定として効く）
+            std::map<uint64_t, HitUse> lentHit;
+            std::set<uint64_t> lentHurt;
+            auto foeOf = [&](uint64_t e) -> uint64_t {
+                const uint64_t own = e == f.players[0].base || e == f.players[1].base ? e : L_.entities.owner.valid ? link(mem, L_.entities.owner, e) : 0;
+                return own == 0 ? 0 : own == f.players[0].base ? f.players[1].base : own == f.players[1].base ? f.players[0].base : 0;
+            };
+            auto lend = [&](uint64_t e) {
+                if (!L_.object.configured || e == 0) return;
+                const auto use = hitUse(mem, e, foeOf(e));
+                const bool hurt = canBeHit(mem, e);
+                uint64_t p = e;
+                for (int k = 0; k < kMaxLinks && (p = link(mem, L_.object.boxLink, p)) != 0; ++k) {
+                    auto& v = lentHit.emplace(p, HitUse::Off).first->second;
+                    if (use == HitUse::On || v == HitUse::Off) v = use;
+                    if (hurt) lentHurt.insert(p);
+                }
+            };
+            lend(f.players[0].base);
+            lend(f.players[1].base);
+            for (int i = 0; L_.object.configured && i < L_.entities.count; ++i) {
+                const uint64_t e = readPtr(mem, *list + static_cast<uint64_t>(i) * mem.pointerSize());
+                if (e && (!L_.entities.active.valid || L_.entities.active.test(mem, e).value_or(false))) lend(e);
+            }
             for (int i = 0; i < L_.entities.count; ++i) {
                 uint64_t e = readPtr(mem, *list + static_cast<uint64_t>(i) * mem.pointerSize());
                 if (e == 0 || e == f.players[0].base || e == f.players[1].base) continue;
@@ -323,11 +449,20 @@ GameFrame GameReader::read(const IMemory& mem, bool readBoxes) const {
                 if (!x || !y) continue;
                 CharSnapshot s;
                 s.valid = true;
-                s.posX = *x; s.posY = *y;
-                if (auto fc = L_.players.facing.read(mem, e))
-                    s.facingRight = static_cast<int64_t>(*fc) == L_.players.facingRightValue;
+                placeObject(mem, e, s);
                 auto hurt = readBoxList(mem, e, L_.boxes.hurtPtr, L_.boxes.hurtCount, BoxKind::Hurt);
                 auto hit = readBoxList(mem, e, L_.boxes.hitPtr, L_.boxes.hitCount, BoxKind::Hit);
+                auto use = hitUse(mem, e, foeOf(e));
+                if (const auto l = lentHit.find(e); l != lentHit.end() && use != HitUse::On && l->second != HitUse::Off) use = l->second;
+                if (use == HitUse::Off) hit.clear();
+                for (auto& b : hit) b.spent = use == HitUse::Spent;
+                // 当たらない喰らい判定: 攻撃中（出てくる途中のペルソナなど）は無敵の色で出し、引っ込んだあとに残っているものは出さない
+                if (!canBeHit(mem, e) && !lentHurt.count(e)) {
+                    if (on(mem, L_.object.hitState, e)) s.inv = kInvAll;
+                    else hurt.clear();
+                }
+                shapeBoxes(mem, e, hurt);
+                shapeBoxes(mem, e, hit);
                 if (L_.entities.owner.valid) {
                     uint64_t own = readPtr(mem, e + static_cast<uint64_t>(L_.entities.owner.offset));
                     for (int p = 0; p < 2; ++p) {

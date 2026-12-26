@@ -18,6 +18,7 @@ struct Box {
     BoxKind kind = BoxKind::Hurt;
     double x = 0, y = 0, w = 0, h = 0;  // キャラの原点から見た位置（キャラ内部の単位）
     bool world = false;  // true なら世界の単位で、x は前が正・y は上が正（y = 下端）。押し合い・投げ間合いに使う
+    bool spent = false;  // もう当てた攻撃判定（当て終わっているので、同じ攻撃では当たらない）。枠だけ薄く出す
 };
 
 struct CharSnapshot {
@@ -52,6 +53,7 @@ struct ScreenRect {
     BoxKind kind = BoxKind::Hurt;
     int player = 0;
     uint8_t inv = 0;
+    bool spent = false;
 };
 
 // 判定の色と描き方

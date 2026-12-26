@@ -41,6 +41,7 @@ std::vector<ScreenRect> projectBoxes(const CharSnapshot& c, int player, const Ca
         r.kind = b.kind;
         r.player = player;
         r.inv = c.inv;
+        r.spent = b.spent;
         out.push_back(r);
     }
     return out;

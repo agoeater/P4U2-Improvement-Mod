@@ -75,7 +75,7 @@ void Rematch::tick(const IMemory& m, const Where& at, const In& in) {
     press_ = 0;
     cover_ = false;
     const uint32_t edge = in.held & ~held_;
-    held_ = in.held;
+    held_ = in.busy ? ~0u : in.held;  // ほかのメニューを閉じるのに押したボタンを、取り消しと数えない
     peerSays_ = in.usable ? in.peerSays : kRematchOff;
     if (!in.on) {
         const bool was = phase_ != Phase::Idle;
@@ -184,7 +184,7 @@ void Rematch::tick(const IMemory& m, const Where& at, const In& in) {
         case Phase::Select: {
             if (in.scene != kSceneSelect) { phase_ = Phase::Idle; end_ = End::None; return; }
             cover_ = !popOpen;
-            if (edge & ~confirm_) { finish(End::Stopped); return; }  // 本人が触ったら、あとは手で選ぶ（決定は同じことなので続ける）
+            if (!confirm_ || (edge & cancel)) { finish(End::Stopped); return; }  // 取り消しのボタンでだけ、手で選ぶのに戻る（ほかの入力はゲームに渡さない。hold）
             if (now_ - since_ > kSelectTime) { finish(End::Timeout); return; }
             const auto sel = resolve(at.select, m);
             const int pick = sel ? i32(*sel + kPick + 4 * (flags & kSide)) : -1;
@@ -240,7 +240,7 @@ std::string Rematch::notice() const {
         case Phase::Agreed: return !manual_ ? tr("再戦します") : ask_ ? tr("再戦します。リプレイを保存するか選んでください") : tr("再戦します。ゲームの案内を閉じてください");
         case Phase::Room: return tr("再戦: まもなく準備完了にします（キャンセルでやめる）");
         case Phase::Ready: return tr("再戦: 相手の準備完了を待っています");
-        case Phase::Select: return tr("再戦: 前と同じキャラで決定します（ボタンかレバーで手動に戻る）");
+        case Phase::Select: return tr("再戦: 前と同じキャラで決定します（キャンセルで手動に戻る）");
         default: break;
     }
     if (now_ - endAt_ > kNoticeTime) return "";
