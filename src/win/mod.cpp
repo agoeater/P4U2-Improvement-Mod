@@ -256,6 +256,7 @@ struct Mod::Impl {
         setInputSink(sink ? reinterpret_cast<uint16_t*>(static_cast<uintptr_t>(*sink)) : nullptr);
         saveChanges(ctl->takeToolIni());
         saveMatches();
+        saveFlow();
         tickBgm();
         if (const int st = !ctl->share().connected() ? 0 : ctl->share().peerLook() ? 2 : 1; st != shareLogged) {
             shareLogged = st;
@@ -356,6 +357,14 @@ struct Mod::Impl {
         for (auto& m : ms) f << matchCsvLine(m) << "\r\n";
     }
 
+    // 計測用の記録（p4u2im_flow.txt）に足す。[online] flow_log = true のときだけ行が来る
+    void saveFlow() {
+        const auto lines = ctl->flow().takeLines();
+        if (lines.empty()) return;
+        std::ofstream f(std::filesystem::path(dir + L"\\p4u2im_flow.txt"), std::ios::binary | std::ios::app);
+        for (auto& l : lines) f << l << "\r\n";
+    }
+
     // パネルの下に出すキーの案内。今のモードで使えるものだけ
     std::vector<UiHint> panelHints() const {
         const auto& v = ctl->view();
@@ -379,6 +388,7 @@ struct Mod::Impl {
         } else if (ctl->settings().tools.enabled) {
             hs.push_back({key(Action::ToggleTools), tr("ツール")});
         }
+        if (ctl->quickReady()) hs.push_back({key(Action::ToggleChar), tr("トレーニングを始める")});
         hs.erase(std::remove_if(hs.begin(), hs.end(), [](const UiHint& h) { return h.key.empty(); }), hs.end());
         return hs;
     }

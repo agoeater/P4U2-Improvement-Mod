@@ -1,4 +1,4 @@
-﻿P4U2 Improvement Mod  v16
+﻿P4U2 Improvement Mod  v17
 For the Steam version of Persona 4 Arena Ultimax (unofficial)
 
 == Read this first ==
@@ -40,6 +40,10 @@ These keys are not passed to the game (by default the game also uses TAB as STAR
   control from any point, hiding the life gauge, music, color editor, button assignment, V-Sync, restarting the game
 - Skip the versus screen with a button (offline)
 - History of your online grade, color and PSR, plus ping and rollback during matches
+- Start training from the main menu: press HOME there, pick characters, stage, music and which side you control (1P or
+  2P), and go straight in. It remembers your last setup, so HOME and confirm is enough. The first time, enter Training
+  Mode the normal way once.
+- The scaling row also shows each character's combo rate, the Shadow type (90%) and an opponent in Awakening (62.5%)
 The pictures in the HOME menu are made from your own game files the first time you open it.
 
 == Palettes (color files you make yourself) ==

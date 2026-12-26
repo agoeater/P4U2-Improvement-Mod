@@ -27,6 +27,8 @@ history_sec = 60
 data = $main+0x8E0E50
 session = $main+0x8E0E40
 match = $main+0x9153E0
+scene = $main+0xD0DE84
+flow_log = false
 ping = $main+0x1513514
 pending = $main+0x14FC310
 [players]
@@ -74,6 +76,10 @@ points = 0x4DC4:i32
 rate_table = $main+0x7AF6F0
 stun_table = $main+0x7AF970
 char_rate = 0x496D:u8
+awake = 0x2300:u32&0x400
+awake_rate = 62.5
+shadow = $main+0xD0E258
+shadow_rate = 90
 entries = 39
 step = 100
 [color]
@@ -153,6 +159,7 @@ vs_ctr = $main+0x1490960
 tasks = $main+0xD0EF58
 load_task_vtable = 0x599250
 select = $main+0xEC1BC0
+quick_scenes = 25
 )INI";
 
 // 使う人が変える設定。初めて起動したとき、この順に説明つきで p4u2im.ini に書き出す
@@ -196,6 +203,7 @@ const std::vector<Section>& sections() {
             {"vs_skip", "true", N_("対戦カードを、どれかのボタンで飛ばせるようにする（オフラインだけ）")},
             {"vs_skip_auto", "false", N_("true にすると、ボタンを押さなくても飛ばします")},
             {"char_change", "true", N_("トレーニング中のキャラ・ステージ・曲の変更")},
+            {"quick_training", "true", N_("メインメニューで HOME を押すと、キャラを選んで直接トレーニングを始められるようにする")},
         }},
         {"hitbox", "", {
             {"show_push", "false", N_("押し合いの判定と投げ間合いも出すか")},

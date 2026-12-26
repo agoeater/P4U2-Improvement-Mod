@@ -47,6 +47,7 @@ Written, all in the game folder:
 | `p4u2im.ini`, `p4u2im_colors.ini` | Settings and edited colors |
 | `p4u2im.log` | Log, started again each time the game starts |
 | `p4u2im_rank.csv` | Your online match history. It has the opponent's character, grade, color and PSR, but no name or ID |
+| `p4u2im_flow.txt` | Times between online matches, for measuring only. Off by default (`flow_log` under `[online]`) |
 | `p4u2im_palettes\` | Palettes you export |
 | `p4u2im_rec\` | Dummy recordings you save |
 | `p4u2im_replay\` | Copies of the replays the game saved |
@@ -75,6 +76,8 @@ Code: `src/win/mod.cpp`, `src/win/log.cpp`, `src/win/preview_build.cpp`, `src/co
   (`src/win/memory.cpp`).
 - To change the music and load its own menu pictures, it calls a few of the game's functions, after checking that their
   first bytes are as expected (`src/win/jukebox.cpp`, `src/win/game_files.cpp`).
+- "Start training" in the main menu writes your choices to the game's own match settings and asks the game to move on to
+  the match. It works only in the offline main menu (`quickReady` and `startQuick` in `src/core/scene_control.cpp`).
 - A gate decides what is allowed in each mode. If the mode can't be read or isn't on the list, features that affect a
   match stay off (`src/core/mode_gate.cpp`). In online matches, colors are written only after checking that the color
   data is outside the memory the game synchronizes between players (`outsideSync` in `src/core/controller_color.cpp`).
@@ -105,10 +108,10 @@ If you'd rather not run it, copy `d3d9.dll` by hand.
 ## Checking it yourself
 
 - **The safest way is to build it from this source** (see [README.md](README.md#build-it-yourself)) and use your own `d3d9.dll`.
-- To check the release file: the `d3d9.dll` in the v16 zip was compared with one built from this source using MSVC
-  19.44.35230. Only 10 of its 1,266,688 bytes differed: the build time, and a compiler-made name that depends on the
-  folder the source is in. SHA-256 of the `d3d9.dll` in the v16 zip:
-  `3fedcfbb0232a86fbdff503494ae5f6e68bbce171c53c77bc5efab35ef104de5`
+- To check the release file: the `d3d9.dll` in the v17 zip was compared with one built from this source using MSVC
+  19.44.35230. Only 7 of its 1,304,064 bytes differed: a compiler-made name that depends on the folder the source
+  is in. The build time stored in the file also changes if you build at another moment. SHA-256 of the `d3d9.dll` in the v17 zip:
+  `4fd78a8f816a52eeb4a244eb2ab97e9889f60cc7f7b7b68d297e7e2c05e73524`
 - To list every place that sends data, starts a program, loads a DLL or writes a file:
 
 ```sh

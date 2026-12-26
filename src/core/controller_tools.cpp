@@ -207,8 +207,22 @@ void Controller::tickBgmList(const IMemory& mem) {
     if (v.size() < 2 || v == s_.tools.bgmOwned) return;
     std::string t;
     for (int id : v) t += (t.empty() ? "" : ", ") + std::to_string(id);
+    scene_.setBgmOwned(v);
     s_.tools.bgmOwned = std::move(v);
     pendingToolIni_.push_back({"tools", "bgm_owned", t});
+}
+
+void Controller::swapSide(const IMemory& mem, IMemoryWriter* writer) {
+    auto p = resolve(s_.tools.padSlots, mem);
+    if (!p || !writer || !perm_.trainingWrites || !padSlots_[0] || !padSlots_[1]) return;
+    // パッドの番号だけでなく「自分が動かす側」も切り替える（片方だけだと、手元のパッドがダミー扱いになって動かない）
+    auto o = resolve(s_.tools.ownerSide, mem);
+    if (!o) return;
+    releaseDummy(mem, writer);
+    const int32_t v[2] = {*padSlots_[1], *padSlots_[0]}, side = ownerSide_ ? 0 : 1;
+    const bool ok = writer->write(*p, v, 8) && writer->write(*o, &side, 4);
+    if (ok) { ownerSide_ = side; damage_.reset(); inputLog_.clear(); }
+    toolMessage(!ok ? tr("切り替えられませんでした") : side ? tr("2P 側を操作します") : tr("1P 側を操作します"));
 }
 
 void Controller::closeTools() {
@@ -476,19 +490,7 @@ void Controller::toolAct(Tool id, int dir, const IMemory& mem, IMemoryWriter* wr
             break;
         case Tool::ReplayTake: if (press) replayStart(mem, writer); break;
         case Tool::ReplayRetry: if (press) replayRetry(mem, writer); break;
-        case Tool::PadSwap: {
-            auto p = resolve(s_.tools.padSlots, mem);
-            if (!p || !writer || !perm_.trainingWrites || !padSlots_[0] || !padSlots_[1]) break;
-            // パッドの番号だけでなく「自分が動かす側」も切り替える（片方だけだと、手元のパッドがダミー扱いになって動かない）
-            auto o = resolve(s_.tools.ownerSide, mem);
-            if (!o) break;
-            releaseDummy(mem, writer);
-            const int32_t v[2] = {*padSlots_[1], *padSlots_[0]}, side = ownerSide_ ? 0 : 1;
-            const bool ok = writer->write(*p, v, 8) && writer->write(*o, &side, 4);
-            if (ok) { ownerSide_ = side; damage_.reset(); inputLog_.clear(); }
-            toolMessage(!ok ? tr("切り替えられませんでした") : side ? tr("2P 側を操作します") : tr("1P 側を操作します"));
-            break;
-        }
+        case Tool::PadSwap: swapSide(mem, writer); break;
         case Tool::Hud: hideHud_ = !hideHud_; break;
         case Tool::ColorPage: if (press) { colorPage_ = true; colorRow_ = 0; toolMsg_.clear(); palettes_.refresh(); openColors(mem); } break;
         case Tool::Vsync:

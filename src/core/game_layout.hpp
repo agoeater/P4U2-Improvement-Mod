@@ -66,6 +66,11 @@ struct ComboLayout {
     FieldSpec points;       // 食らっている側の補正の累積
     AddrExpr rate, stun;    // 補正率（%）・のけぞりが短くなるフレーム数の表（i32 が entries 個）
     FieldSpec charRate;     // 攻撃する側のキャラ固有のコンボレート（%。コンボの 2 発目から掛かる）
+    FieldSpec awake;        // 食らう側が覚醒中か
+    double awakeRate = 0;   // 覚醒中の相手に与えるダメージ（%。0 = 出さない）
+    AddrExpr shadow;        // 1P のキャラの印（2P は shadowStride だけ後ろ）
+    int64_t shadowStride = 0x28, shadowMask = 4;
+    double shadowRate = 0;  // シャドウタイプが与えるダメージ（%。0 = 出さない）
     int entries = 39;
     int step = 100;         // 累積をこれで割って表を引く
     bool configured() const { return points.valid && rate.valid; }
@@ -114,6 +119,8 @@ struct PlayerState {
     bool frameFlagsKnown = false;  // actionable を読めたか
     std::optional<ComboInfo> combo;
     std::optional<int> comboRate;  // このキャラが攻撃するときのコンボレート（%）
+    bool awake = false;            // 覚醒中
+    bool shadow = false;           // シャドウタイプ
 };
 
 struct GameFrame {

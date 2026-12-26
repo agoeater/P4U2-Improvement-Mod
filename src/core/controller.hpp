@@ -15,6 +15,7 @@
 #include "config.hpp"
 #include "dummy_action.hpp"
 #include "dummy_menu.hpp"
+#include "flow_log.hpp"
 #include "frame_meter.hpp"
 #include "game_layout.hpp"
 #include "hitbox.hpp"
@@ -162,6 +163,7 @@ public:
     void releasePause(const IMemory& mem, IMemoryWriter* writer);  // 設定の読み直しなどの前に、止めた時間を必ず戻す
     void setStatesUsable(bool ok) { statesUsable_ = ok; }
     void holdStep(bool down) { stepHeld_ = down ? stepHeld_ + 1 : 0; }  // コマ送りのキーを押し続けているか（毎フレーム）
+    bool quickReady() const { return quickReady_; }  // メインメニューから直接トレーニングに入れる
     std::vector<IniChange> takeToolIni() { return std::move(pendingToolIni_); }
     // リプレイを自分で操作している最中か（この間、パッドはゲームに渡さず、入力の表に書く）
     bool replayTaking() const { return replayTaking_; }
@@ -209,6 +211,7 @@ public:
     bool cameraKnown() const { return frame_.camera.has_value(); }
 
     OnlineInfo& online() { return online_; }
+    FlowLog& flow() { return flow_; }
     const OnlineInfo& online() const { return online_; }
     bool onlineView() const;                                 // 回線と戦績を今出すか
     std::vector<std::pair<std::string, std::string>> projectionIniValues() const;  // [hitbox] に保存する値
@@ -222,6 +225,7 @@ private:
     Gate gate_;
     NetMeter net_;
     OnlineInfo online_;
+    FlowLog flow_;
     FrameMeter meter_;
     DamageTracker damage_;
     View view_;
@@ -234,6 +238,7 @@ private:
     InputLog inputLog_;
     std::optional<ComboInfo> combo_;  // 今の（終わっていれば直前の）コンボの補正
     int comboTaker_ = 1;              // 食らっている側（0 = 1P）
+    bool comboAwake_ = false;         // 食らっている側が覚醒していたか
     DummyDirector dummyDir_;
     DummyMenu menu_;
     SceneControl scene_;
@@ -355,6 +360,10 @@ private:
     ModeCategory toolsCat_ = ModeCategory::Unknown;  // 開いたときの場面。変わったら閉じる
     bool toolsBattle_ = false;
     int bgmScan_ = 0;
+    bool quickReady_ = false, quickSide_ = false;  // メインメニューから始められるか / 始まったら 2P 側に切り替える
+    int quickWait_ = 0, quickScan_ = 0;
+    void tickQuick(const IMemory& mem, IMemoryWriter* writer);
+    void swapSide(const IMemory& mem, IMemoryWriter* writer);  // 自分が動かす側を入れ替える
     void tickBgmList(const IMemory& mem);
     bool toolsOpen_ = false, padPage_ = false;
     int toolRow_ = 0, padRow_ = 0;

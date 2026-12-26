@@ -10,6 +10,7 @@
 #include <iterator>
 #include <string>
 
+#include "../src/core/defaults.hpp"
 #include "../src/core/controller.hpp"
 #include "../src/core/scene_control.hpp"
 #include "../src/win/log.hpp"
@@ -118,7 +119,7 @@ int wmain(int argc, wchar_t** argv) {
     auto stat = [&](const char* l, const char* v, const char* sub, UiRow::Tone t) { UiRow r; r.label = l; r.value = v; r.sub = sub; r.tone = t; p.rows.push_back(r); };
     stat(tr("フレーム差"), "+3", trf("発生 {0} / 持続 {1} / 硬直 {2}", 7, 3, 14).c_str(), UiRow::Tone::Good);
     stat(tr("ダメージ"), "3120", trf("{0} ヒット / 前回 {1} / 一撃 {2} / 最大 {3}", 8, 2450, 640, 5210).c_str(), UiRow::Tone::Accent);
-    stat(tr("コンボ補正"), "76%", trf("{0} / のけぞり -{1}F", trf("× コンボレート {0}%", 60) + " / " + tr("直前のコンボの最後"), 12).c_str(), UiRow::Tone::Accent);
+    stat(tr("コンボ補正"), "76%", trf("{0} / のけぞり -{1}F", trf("× シャドウ {0}%", 90) + " " + trf("× 相手が覚醒 {0}%", "62.5") + " " + trf("× コンボレート {0}%", 60) + " / " + tr("直前のコンボの最後"), 12).c_str(), UiRow::Tone::Accent);
     UiRow msg; msg.kind = UiRow::Kind::Text; msg.label = trf("状態 {0} に保存しました", 1); msg.tone = UiRow::Tone::Accent;
     p.rows.push_back(msg);
     p.hints = {{"F1", tr("閉じる")}, {"F2", tr("判定"), true}, {"F3", tr("フレーム"), true}, {"F5", tr("ダメージ"), true, false}, {"F11", tr("ダミー"), true, false}, {"HOME", tr("キャラ変更")}, {"TAB", tr("ツール")}};
@@ -212,6 +213,25 @@ int wmain(int argc, wchar_t** argv) {
         sc.openMenu(m, perm);
         if (i % 2) { sc.onKey(MenuKey::Up); sc.onKey(MenuKey::Up); }
         shot((L"pick" + std::to_wstring(i) + L".bmp").c_str(), [&](int w, int h) { UiAnim a; a.shown = 1; drawMenu(o, sc.menuWindow(), w, h, s, theme, a, 0.1f, &pd); });
+    }
+    {   // メインメニューから直接トレーニングを始める画面
+        SceneConfig qc = SceneConfig::fromIni(defaultIni());
+        qc.quick = true;
+        qc.last = QuickPick::parse("0,1,3,3,-1, 4,0,2,2,7, 33,68,1");
+        for (int i = 0; i < 40; ++i) qc.stagesOwned.push_back(i);
+        FakeMemory qm;
+        for (auto [at, v] : std::initializer_list<std::pair<uint64_t, int>>{{0x8C, 0}, {0x90, 13}, {0x94, 25}, {0x98, 0xFFFF}, {0xBD0, 0}, {0xBD4, 0}, {0x4A8, 0}, {0x4AC, 0}}) qm.set<int32_t>(G + at, v);
+        qm.set<int32_t>(0x1409153E0ull, 0);
+        qm.set<int32_t>(0x1409153E0ull + 0x2D4, 0);
+        Permissions qp;
+        qp.category = ModeCategory::Menu;
+        qp.sound = true;
+        SceneControl q(qc);
+        if (!q.openMenu(qm, qp)) { std::puts("直接始める画面が開けません"); ++ng; }
+        for (const wchar_t* name : {L"quick.bmp", L"quick_side.bmp"}) {
+            shot(name, [&](int w, int h) { UiAnim a; a.shown = 1; drawMenu(o, q.menuWindow(), w, h, s, theme, a, 0.1f, &pd); });
+            q.onKey(MenuKey::Down);
+        }
     }
     shot(L"dummy.bmp", [&](int w, int h) { common(w, h); UiAnim a; a.shown = 1; drawMenu(o, dm.window(dc, on), w, h, s, theme, a, 0.1f); });
     dm.handle(MenuKey::Up, dc, on);

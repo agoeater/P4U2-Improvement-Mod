@@ -82,12 +82,13 @@ Settings Settings::fromIni(const Ini& ini, std::vector<std::string>* w) {
 
 Controller::Controller(Settings s, GameLayout layout)
     : s_(std::move(s)), reader_(std::move(layout)), gate_(s_.gate),
-      net_(s_.netHistorySec), online_(s_.online), meter_(120), scene_(s_.scene), dummyOn_(s_.dummy.startOn) { view_.push = s_.showPush; view_.netGraph = s_.online.graph; }
+      net_(s_.netHistorySec), online_(s_.online), flow_(s_.online), meter_(120), scene_(s_.scene), dummyOn_(s_.dummy.startOn) { view_.push = s_.showPush; view_.netGraph = s_.online.graph; }
 
 void Controller::tick(const IMemory& mem, double now, double sw, double sh, IMemoryWriter* writer) {
     // 1) 判定は読まずに、モードや戦績などだけ読む
     frame_ = reader_.read(mem, false);
     online_.tick(mem, now, net_, s_.netHz);
+    flow_.tick(mem, now, online_.clock(), pressed_);
 
     GateInputs gi;
     gi.modeRaw = frame_.modeRaw;
@@ -99,7 +100,8 @@ void Controller::tick(const IMemory& mem, double now, double sw, double sh, IMem
     // 対戦カードのスキップ（書き込みの条件は SceneControl が自分で確かめる）
     scene_.tick(mem, writer, pressed_);
     pressed_ = false;
-    if (scene_.menuOpen() && !perm_.trainingWrites) scene_.closeMenu();
+    quickReady_ = scene_.quickReady(mem, perm_);
+    if (scene_.menuOpen() && !(scene_.quick() ? quickReady_ : perm_.trainingWrites)) scene_.closeMenu();
     // 場面が変わったら閉じる（対戦が始まったのに操作を取られたまま、にならないように）
     if (toolsOpen_ && (!canOpenTools() || perm_.category != toolsCat_ || online_.battle() != toolsBattle_)) closeTools();
     tickBgmList(mem);
@@ -143,12 +145,13 @@ void Controller::tick(const IMemory& mem, double now, double sw, double sh, IMem
     }
     stillTicks_ = advanced ? 0 : stillTicks_ + 1;
     if (advanced && !anyMenuOpen()) scene_.closeMenu();  // 試合が進んだら、選びかけの内容は忘れる
+    if (advanced) tickQuick(mem, writer);
     if (advanced) {
         meter_.push(frame_.players[0].frame, frame_.players[1].frame);
         const auto& taker = frame_.players[ownerSide_ ? 0 : 1];
         damage_.push(taker.hp, taker.frame.actionable);
         for (int p : {0, 1})  // 食らっている側の補正。コンボが終わっても直前の値を残す
-            if (frame_.players[p].frame.hitstun && frame_.players[p].combo) { combo_ = frame_.players[p].combo; comboTaker_ = p; }
+            if (frame_.players[p].frame.hitstun && frame_.players[p].combo) { combo_ = frame_.players[p].combo; comboTaker_ = p; comboAwake_ = frame_.players[p].awake; }
     }
     if (advanced && s_.input.show && s_.input.configured())
         if (auto o = InputLog::read(mem, frame_.players[ownerSide_ ? 2 - s_.input.player : s_.input.player - 1].base, s_.input)) inputLog_.push(*o);
@@ -360,7 +363,7 @@ void Controller::switchMenu(const IMemory& mem) {
     for (int i = 0; i < 3; ++i, m = (m + 1) % 3) {
         if (m == static_cast<int>(Menu::Dummy) && canOpenDummyMenu() && !perm_.replayWrites) { if (!menu_.open()) openDummyMenu(); return; }
         if (m == static_cast<int>(Menu::Tools) && canOpenTools()) { if (!toolsOpen_) openTools(mem); return; }
-        if (m == static_cast<int>(Menu::Chara) && perm_.trainingWrites) {
+        if (m == static_cast<int>(Menu::Chara) && (perm_.trainingWrites || quickReady_)) {
             if (!scene_.menuOpen()) toggleCharMenu(mem);
             if (scene_.menuOpen()) return;
         }
@@ -376,8 +379,23 @@ void Controller::onCharKey(MenuKey k, const IMemory& mem, IMemoryWriter* writer)
     if (!scene_.onKey(k) || !writer) return;
     // 借りている録画スロットを元に戻してから読み直す
     releaseDummy(mem, writer);
-    scene_.apply(mem, *writer, perm_);
+    const bool ok = scene_.apply(mem, *writer, perm_);
+    quickSide_ = ok && scene_.quick() && scene_.side() == 1;
+    quickWait_ = 0;
     message_ = scene_.message();
+}
+
+// トレーニングの内容を覚える。直接始めたときに選んだ「2P 側」は、試合が動き出してから切り替える
+void Controller::tickQuick(const IMemory& mem, IMemoryWriter* writer) {
+    if (!perm_.trainingWrites) return;
+    if (quickSide_) {
+        if (++quickWait_ < 30) return;
+        quickSide_ = false;
+        refreshSlots(mem);
+        if (!ownerSide_) swapSide(mem, writer);
+    }
+    if (++quickScan_ % 120 != 0) return;
+    for (auto& [k, v] : scene_.remember(mem, ownerSide_)) pendingToolIni_.push_back({"scene", k, v});
 }
 
 void Controller::onAction(Action a) {
@@ -514,6 +532,12 @@ UiWindow Controller::panelWindow() const {
                 std::string sub = now ? tr("次の攻撃のダメージ") : tr("直前のコンボの最後");
                 // 攻撃している側の固有値。補正率とは別に掛かるので、掛け算の形で並べる
                 if (const auto& own = frame_.players[1 - comboTaker_].comboRate) sub = trf("× コンボレート {0}%", *own) + (now ? "" : " / " + sub);
+                const auto& C = reader_.layout().combo;
+                std::string more;
+                auto times = [&](const char* text, double rate) { std::snprintf(buf, sizeof buf, "%g", rate); more += trf(text, buf) + " "; };
+                if (C.shadowRate > 0 && frame_.players[1 - comboTaker_].shadow) times(N_("× シャドウ {0}%"), C.shadowRate);
+                if (C.awakeRate > 0 && comboAwake_) times(N_("× 相手が覚醒 {0}%"), C.awakeRate);
+                sub = more + sub;
                 if (combo_->stun >= 1000) sub = trf("{0} / のけぞりなし（つながらない）", sub);
                 else if (combo_->stun > 0) sub = trf("{0} / のけぞり -{1}F", sub, combo_->stun);
                 stat(tr("コンボ補正"), std::to_string(combo_->rate) + "%", now ? Tone::Accent : Tone::Normal, sub);

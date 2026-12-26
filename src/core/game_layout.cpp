@@ -151,6 +151,10 @@ GameLayout GameLayout::fromIni(const Ini& ini, std::vector<std::string>* w) {
     C.rate = addrFrom(ini, "combo", "rate_table", w);
     C.stun = addrFrom(ini, "combo", "stun_table", w);
     C.charRate = fieldFrom(ini, "combo", "char_rate", w);
+    C.awake = fieldFrom(ini, "combo", "awake", w);
+    C.awakeRate = std::clamp(ini.getDouble("combo", "awake_rate", 0), 0.0, 200.0);
+    C.shadow = addrFrom(ini, "combo", "shadow", w);
+    C.shadowRate = std::clamp(ini.getDouble("combo", "shadow_rate", 0), 0.0, 200.0);
     C.entries = std::clamp(static_cast<int>(ini.getInt("combo", "entries", 39)), 1, 256);
     C.step = std::max(1, static_cast<int>(ini.getInt("combo", "step", 100)));
 
@@ -282,6 +286,7 @@ PlayerState GameReader::readPlayer(const IMemory& mem, const AddrExpr& where, bo
     ps.snap.inv = ps.frame.invulnerable;
     ps.combo = readCombo(mem, *base);
     if (auto r = L_.combo.charRate.read(mem, *base); r && *r >= 1 && *r <= 200) ps.comboRate = static_cast<int>(*r);
+    ps.awake = L_.combo.awake.test(mem, *base).value_or(false);
     if (readBoxes && L_.boxes.configured) {
         auto hurt = readBoxList(mem, *base, L_.boxes.hurtPtr, L_.boxes.hurtCount, BoxKind::Hurt);
         auto hit = readBoxList(mem, *base, L_.boxes.hitPtr, L_.boxes.hitCount, BoxKind::Hit);
@@ -302,6 +307,8 @@ GameFrame GameReader::read(const IMemory& mem, bool readBoxes) const {
 
     f.players[0] = readPlayer(mem, L_.players.p1, readBoxes);
     f.players[1] = readPlayer(mem, L_.players.p2, readBoxes);
+    if (const auto a = resolve(L_.combo.shadow, mem))
+        for (int p : {0, 1}) f.players[p].shadow = (readAs<int32_t>(mem, *a + static_cast<uint64_t>(p * L_.combo.shadowStride)).value_or(0) & L_.combo.shadowMask) != 0;
 
     if (readBoxes && L_.entities.configured && L_.boxes.configured) {
         if (auto list = resolve(L_.entities.list, mem)) {

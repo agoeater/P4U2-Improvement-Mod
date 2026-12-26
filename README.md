@@ -19,8 +19,9 @@ game folder. It draws extra information and menus on top of the game.
 
 | Feature | Where it works |
 |---|---|
-| Hitboxes, frame meter, frame advantage, damage and combo scaling (with each character's combo rate) | Training, replays, offline versus |
+| Hitboxes, frame meter, frame advantage, damage and combo scaling (with each character's combo rate, Shadow type and Awakening) | Training, replays, offline versus |
 | Change character, color, Persona, glasses, stage and music without leaving the mode | Training |
+| Start training straight from the main menu, with the characters, stage, music and side (1P or 2P) you pick | Main menu, offline |
 | Dummy actions on wake-up, after blocking and after being hit, plus Burst during hitstun | Training |
 | Pause and frame step, save states (4), saving and editing dummy recordings | Training (pause and frame step also in replays) |
 | Rewind a replay and take control from any point | Offline replays |
@@ -84,6 +85,7 @@ prove that everything works in the real game. These parts still need testing the
 - Exchanging colors and songs between two players
 - Playing your own music files
 - Restarting the game from the menu
+- Starting training from the main menu as 2P (starting as 1P has been tested)
 
 The addresses are for Steam build ID 9549348. On any other version the mod shows a message and turns itself off.
 

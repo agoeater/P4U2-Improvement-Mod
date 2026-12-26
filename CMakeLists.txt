@@ -24,6 +24,7 @@ add_library(p4im_core STATIC
   src/core/mode_gate.cpp
   src/core/net_meter.cpp
   src/core/online.cpp
+  src/core/flow_log.cpp
   src/core/share.cpp
   src/core/bgm_pack.cpp
   src/core/music_files.cpp

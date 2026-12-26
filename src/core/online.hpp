@@ -43,6 +43,8 @@ struct OnlineConfig {
     AddrExpr ping;     // ゲームが 3 秒ごとに更新する ping とロールバック
     AddrExpr pending;  // 相手の入力がまだ届いていないフレームの一覧（ロールバックの量を毎フレーム数える）
     bool log = true;   // 試合ごとの記録を残すか（書くのは Windows 側）
+    AddrExpr scene;    // 今の場面の番号（計測用の記録に使う）
+    bool flow = false; // 計測用: 試合と試合の間の場面と時間を残すか（flow_log.hpp）
     enum class ShareMode { Off, Color, All };
     ShareMode share = ShareMode::All;  // 同じ mod を入れている相手とカラー・曲を送り合うか
     int bgm = -1;      // オンラインの対戦で鳴らす曲（-1 = ゲームのまま）
@@ -92,6 +94,7 @@ public:
     void wantLink(bool w) { wantLink_ = w; }
     const Link& link() const { return link_; }
     void setClock(std::string t) { clock_ = std::move(t); }  // 今の日時（記録に使う）
+    const std::string& clock() const { return clock_; }
     void loadLog(const std::string& csv);
     std::vector<MatchRecord> takeMatches() { return std::exchange(fresh_, {}); }  // まだ保存していない記録
 

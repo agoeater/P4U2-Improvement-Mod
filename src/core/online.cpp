@@ -157,6 +157,8 @@ OnlineConfig OnlineConfig::fromIni(const Ini& ini, std::vector<std::string>* w) 
     addr("match", c.match);
     addr("ping", c.ping);
     addr("pending", c.pending);
+    addr("scene", c.scene);
+    c.flow = ini.getBool("online", "flow_log", false);
     c.log = ini.getBool("online", "log", true);
     c.graph = ini.getBool("online", "graph", true);
     const std::string share = lower(trim(ini.get("online", "share", "all")));

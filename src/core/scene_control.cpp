@@ -12,6 +12,12 @@ constexpr uint64_t kSysFlags = 0x8C, kMode = 0x90, kExit = 0xBD0;
 constexpr uint64_t kPick = 0x454, kPickStride = 0x28;  // 1P・2P のキャラの欄
 constexpr uint64_t kPChara = 0, kPColor = 0xC, kPPersona = 0x10, kPFlags = 0x14, kPGlasses = 0x18;
 constexpr uint64_t kStage = 0x4A8, kBgm = 0x4AC;
+constexpr uint64_t kScene = 0x94, kNextScene = 0x98, kExitHold = 0xBD4, kOwner = 0x4A4;
+constexpr uint64_t kEntry = 0x180, kEntryMode = 0x184, kEntryStride = 0x1DC;  // 1P・2P が参加しているか、と、そのモード
+constexpr uint64_t kPSlot = 8, kPSong = 0x20, kMenuNote = 0xC6C;
+// 参加している人の記録（kEntry と同じ間隔）: キャラ・曲・色・ペルソナの色・メガネ・選び終わった印
+constexpr uint64_t kRChara = 0x1B0, kRSong = 0x1B4, kRColor = 0x1B8, kRPersona = 0x1BC, kRGlasses = 0x1C0, kRDone = 0x1E8;
+constexpr int32_t kNoScene = 0xFFFF, kFlagHuman = 1;
 // キャラ選択画面の一覧の中の位置
 constexpr uint64_t kSelColors = 0x1EC, kSelStageCount = 0x4C8, kSelStages = 0x3EC, kSelBgmCount = 0x740, kSelBgms = 0x4CC;
 constexpr int kStageIds = 0x37, kBgmIds = 157, kRows = 13, kRowStage = 10, kRowBgm = 11, kRowGo = 12;
@@ -123,8 +129,47 @@ const char* charaName(int id) { return id >= 0 && id < kCharaCount ? tr(kChara[i
 const char* charaNameJa(int id) { return id >= 0 && id < kCharaCount ? kChara[id].name : "?"; }
 bool charaHasShadow(int id) { return id >= 0 && id < kCharaCount && kChara[id].shadow; }
 
+std::string QuickPick::text() const {
+    std::string t;
+    for (auto& p : pick)
+        for (int v : {p.chara, p.shadow ? 1 : 0, p.color, p.persona, p.glasses}) t += std::to_string(v) + ", ";
+    return t + std::to_string(stage) + ", " + std::to_string(bgm) + ", " + std::to_string(side);
+}
+
+std::optional<QuickPick> QuickPick::parse(const std::string& s) {
+    std::vector<int> v;
+    for (auto& t : splitList(s)) {
+        const size_t sign = !t.empty() && t[0] == '-' ? 1 : 0;
+        if (t.size() <= sign || t.size() > 5 || t.find_first_not_of("0123456789", sign) != std::string::npos) return std::nullopt;
+        v.push_back(std::stoi(t));
+    }
+    if (v.size() != 13) return std::nullopt;
+    QuickPick q;
+    for (int p = 0; p < 2; ++p) {
+        const int* a = &v[static_cast<size_t>(p) * 5];
+        if (a[0] < 0 || a[0] >= kCharaCount || a[2] < 0 || a[2] >= 32 || a[3] < 0 || a[3] >= 32 || a[4] < -1 || a[4] >= 32) return std::nullopt;
+        q.pick[p] = {a[0], a[1] == 1 && charaHasShadow(a[0]), a[2], a[3], a[4]};
+    }
+    if (v[10] < 0 || v[10] >= kStageIds || v[11] < 0 || v[11] >= kBgmIds) return std::nullopt;
+    q.stage = v[10];
+    q.bgm = v[11];
+    q.side = v[12] == 1 ? 1 : 0;
+    return q;
+}
+
 SceneConfig SceneConfig::fromIni(const Ini& ini) {
     SceneConfig c;
+    c.quick = ini.getBool("scene", "quick_training", false);
+    c.quickScenes = ini.getIntList("scene", "quick_scenes");
+    c.last = QuickPick::parse(ini.get("scene", "quick_last"));
+    auto ids = [&](const char* sec, const char* key, int max) {
+        std::vector<int> v;
+        for (auto n : ini.getIntList(sec, key)) if (n >= 0 && n < max) v.push_back(static_cast<int>(n));
+        return v;
+    };
+    c.stagesOwned = ids("scene", "stages_owned", kStageIds);
+    c.bgmOwned = ids("tools", "bgm_owned", kBgmIds);
+    c.colorsOwned = static_cast<int>(std::clamp<int64_t>(ini.getInt("scene", "colors_owned", 0), 0, 32));
     c.info = AddrExpr::parse(ini.get("scene", "info"));
     c.net = AddrExpr::parse(ini.get("scene", "net"));
     c.vsCtr = AddrExpr::parse(ini.get("scene", "vs_ctr"));
@@ -300,15 +345,54 @@ bool SceneControl::setBgm(const IMemory& m, IMemoryWriter& w, int id) const {
     return a && w.write(*a + kBgm, &v, 4);
 }
 
+bool SceneControl::quickReady(const IMemory& m, const Permissions& perm) const {
+    if (!c_.configured() || !c_.charChange || !c_.quick || !perm.sound || perm.category == ModeCategory::Online || !offline(m)) return false;
+    auto net = resolve(c_.net, m);
+    const auto state = net ? readAs<int32_t>(m, *net) : std::nullopt;
+    if (!state || *state != 0) return false;  // 同じ場面でも、オンラインの部屋やロビーにいる
+    const auto scene = readInfo(m, kScene), next = readInfo(m, kNextScene), exit = readInfo(m, kExit), hold = readInfo(m, kExitHold), mode = readInfo(m, kMode);
+    return scene && next && exit && hold && mode && *mode != kModeOnline && *next == kNoScene && *exit == 0 && *hold == 0 &&
+           std::find(c_.quickScenes.begin(), c_.quickScenes.end(), *scene) != c_.quickScenes.end();
+}
+
+bool SceneControl::loadLists(const IMemory& m) {
+    auto st = readInfo(m, kStage), bg = readInfo(m, kBgm);
+    if (!st || !bg) { msg_ = tr("ステージと曲の情報が読めません"); return false; }
+    stage_ = *st;
+    bgm_ = *bg;
+    auto sel = resolve(c_.select, m);
+    auto n = sel ? readAs<int32_t>(m, *sel + kSelColors) : std::nullopt;
+    colors_ = n && *n >= 1 && *n <= 32 ? *n : quick_ && c_.colorsOwned > 0 ? c_.colorsOwned : c_.colorMax;
+    if (quick_) {  // 起動した直後は一覧がまだ空なので、覚えておいたものを使う
+        if (c_.last) { stage_ = c_.last->stage; bgm_ = c_.last->bgm; }
+        else if (stage_ < 0 || stage_ >= kStageIds || bgm_ < 0 || bgm_ >= kBgmIds) stage_ = bgm_ = 0;
+        auto own = [](std::vector<int> v, int cur) { if (std::find(v.begin(), v.end(), cur) == v.end()) v.insert(v.begin(), cur); return v; };
+        stages_ = own(c_.stagesOwned, stage_);
+        bgms_ = own(c_.bgmOwned, bgm_);
+        return true;
+    }
+    stages_ = readList(m, kSelStageCount, kSelStages, kStageIds, stage_);
+    bgms_ = readList(m, kSelBgmCount, kSelBgms, kBgmIds, bgm_);
+    return true;
+}
+
 bool SceneControl::openMenu(const IMemory& m, const Permissions& perm) {
     msg_.clear();
     if (!c_.configured() || !c_.charChange) { msg_ = tr("キャラ変更は無効です（[scene] char_change）"); return false; }
-    if (!perm.trainingWrites || perm.category != ModeCategory::Training || !offline(m)) {
-        msg_ = tr("キャラ変更はオフラインのトレーニングでだけ使えます");
+    const bool quick = quickReady(m, perm);
+    if (!quick && (!perm.trainingWrites || perm.category != ModeCategory::Training || !offline(m))) {
+        msg_ = c_.quick ? tr("キャラ変更は、オフラインのトレーニングとメインメニューで使えます") : tr("キャラ変更はオフラインのトレーニングでだけ使えます");
         return false;
     }
-    if (kept_) { kept_ = false; open_ = true; return true; }
+    if (kept_ && quick == quick_) { kept_ = false; open_ = true; return true; }
+    kept_ = false;
+    quick_ = quick;
+    ownSide_ = quick && c_.last ? c_.last->side : 0;
     for (int p = 0; p < 2; ++p) {
+        if (quick) {
+            pick_[p] = c_.last ? c_.last->pick[p] : CharPick{p, false, 0, 0, -1};
+            continue;
+        }
         auto ch = readInfo(m, kPick + p * kPickStride + kPChara);
         auto co = readInfo(m, kPick + p * kPickStride + kPColor);
         auto fl = readInfo(m, kPick + p * kPickStride + kPFlags);
@@ -322,43 +406,84 @@ bool SceneControl::openMenu(const IMemory& m, const Permissions& perm) {
         pick_[p].persona = std::max(0, *pe);
         pick_[p].glasses = std::max(-1, *gl);
     }
-    auto st = readInfo(m, kStage), bg = readInfo(m, kBgm);
-    if (!st || !bg) { msg_ = tr("ステージと曲の情報が読めません"); return false; }
-    stage_ = *st;
-    bgm_ = *bg;
-    stages_ = readList(m, kSelStageCount, kSelStages, kStageIds, stage_);
-    bgms_ = readList(m, kSelBgmCount, kSelBgms, kBgmIds, bgm_);
-    auto sel = resolve(c_.select, m);
-    auto n = sel ? readAs<int32_t>(m, *sel + kSelColors) : std::nullopt;
-    colors_ = n && *n >= 1 && *n <= 32 ? *n : c_.colorMax;
+    if (!loadLists(m)) return false;
     open_ = true;
     row_ = side_ = 0;
+    if (quick) {  // 前回と同じでよければ、決定を押すだけで始まる
+        row_ = rows() - 1;
+        side_ = ownSide_;
+    }
     return true;
 }
 
+std::vector<std::pair<std::string, std::string>> SceneControl::remember(const IMemory& m, int ownSide) {
+    std::vector<std::pair<std::string, std::string>> out;
+    if (!c_.quick || !offline(m) || readInfo(m, kExit).value_or(1) != 0) return out;
+    QuickPick q;
+    q.side = ownSide;
+    for (int p = 0; p < 2; ++p) {
+        int32_t v[5];
+        const uint64_t off[5] = {kPChara, kPFlags, kPColor, kPPersona, kPGlasses};
+        for (int i = 0; i < 5; ++i) {
+            auto r = readInfo(m, kPick + p * kPickStride + off[i]);
+            if (!r) return out;
+            v[i] = *r;
+        }
+        q.pick[p] = {v[0], (v[1] & kFlagShadow) != 0, v[2], v[3], std::max(-1, v[4])};
+    }
+    q.stage = readInfo(m, kStage).value_or(-1);
+    q.bgm = readInfo(m, kBgm).value_or(-1);
+    const std::string t = q.text();
+    if (QuickPick::parse(t) && (!c_.last || c_.last->text() != t)) { c_.last = q; out.push_back({"quick_last", t}); }
+    auto stages = readList(m, kSelStageCount, kSelStages, kStageIds, q.stage);
+    if (stages.size() >= 2 && stages != c_.stagesOwned) {
+        std::string s;
+        for (int id : stages) s += (s.empty() ? "" : ", ") + std::to_string(id);
+        c_.stagesOwned = std::move(stages);
+        out.push_back({"stages_owned", s});
+    }
+    auto sel = resolve(c_.select, m);
+    auto n = sel ? readAs<int32_t>(m, *sel + kSelColors) : std::nullopt;
+    if (n && *n >= 1 && *n <= 32 && *n != c_.colorsOwned) { c_.colorsOwned = *n; out.push_back({"colors_owned", std::to_string(*n)}); }
+    return out;
+}
+
+int SceneControl::rows() const { return kRows + (quick_ ? 1 : 0); }
+int SceneControl::lineOf(int row) const { return quick_ ? row - 1 : row; }
+
 bool SceneControl::onKey(MenuKey k) {
     if (!open_) return false;
+    const int count = rows();
+    auto move = [&](int d) {
+        row_ = (row_ + count + d) % count;
+        const int l = lineOf(row_);
+        if (l < 0) side_ = ownSide_;
+        else if (l < 10) side_ = l / 5;
+        return false;
+    };
     int dir = 0;
     switch (k) {
-        case MenuKey::K8: case MenuKey::Up: row_ = (row_ + kRows - 1) % kRows; if (row_ < 10) side_ = row_ / 5; return false;
-        case MenuKey::K2: case MenuKey::Down: row_ = (row_ + 1) % kRows; if (row_ < 10) side_ = row_ / 5; return false;
+        case MenuKey::K8: case MenuKey::Up: return move(-1);
+        case MenuKey::K2: case MenuKey::Down: return move(1);
         case MenuKey::K4: case MenuKey::Left: dir = -1; break;
         case MenuKey::K6: case MenuKey::Right: dir = 1; break;
         case MenuKey::K7: dir = -10; break;
         case MenuKey::K9: dir = 10; break;
         case MenuKey::K0: case MenuKey::Backspace: open_ = false; return false;
         case MenuKey::K5: case MenuKey::Enter:
-            if (row_ == kRowGo) { open_ = false; return true; }
-            row_ = kRowGo;  // どの行でも決定で「決定」の行へ
+            if (lineOf(row_) == kRowGo) { open_ = false; return true; }
+            row_ = count - 1;  // どの行でも決定で「決定」の行へ
             return false;
         default: return false;
     }
-    if (row_ == kRowGo) return false;
-    if (row_ == kRowStage) { stage_ = step(stages_, stage_, dir); return false; }
-    if (row_ == kRowBgm) { bgm_ = step(bgms_, bgm_, dir); return false; }
-    CharPick& p = pick_[row_ / 5];
+    const int line = lineOf(row_);
+    if (line == kRowGo) return false;
+    if (line < 0) { ownSide_ ^= 1; side_ = ownSide_; return false; }
+    if (line == kRowStage) { stage_ = step(stages_, stage_, dir); return false; }
+    if (line == kRowBgm) { bgm_ = step(bgms_, bgm_, dir); return false; }
+    CharPick& p = pick_[line / 5];
     auto turn = [](int v, int d, int lo, int n) { return lo + (((v - lo + d) % n) + n) % n; };
-    switch (row_ % 5) {
+    switch (line % 5) {
         case 0:
             p.chara = turn(p.chara, dir, 0, kCharaCount);
             if (!charaHasShadow(p.chara)) p.shadow = false;
@@ -380,11 +505,50 @@ bool SceneControl::onKey(MenuKey k) {
     return false;
 }
 
+// ゲーム自身の「対戦カードから試合を始める」（リプレイの一覧から試合へ進むときと同じ道）を、トレーニングとして頼む。
+// 場面の片付けと切り替えはゲームがする
+bool SceneControl::startQuick(const IMemory& m, IMemoryWriter& w, const Permissions& perm) {
+    auto a = resolve(c_.info, m);
+    if (!a || !quickReady(m, perm)) return false;
+    const int32_t training = kModeTraining, one = 1, zero = 0;
+    bool ok = w.write(*a + kOwner, &zero, 4);
+    auto put = [&](uint64_t off, int32_t v) { ok = ok && w.write(*a + off, &v, 4); };
+    for (int p = 0; p < 2; ++p) {  // キャラ選択を通ったときと同じ形にする
+        const uint64_t rec = static_cast<uint64_t>(p) * kEntryStride, at = kPick + static_cast<uint64_t>(p) * kPickStride;
+        put(at + kPSlot, p ? 0 : 1);
+        put(at + kPSong, 0x15);
+        put(kRChara + rec, pick_[p].chara);
+        put(kRSong + rec, 0x15);
+        put(kRColor + rec, pick_[p].color);
+        put(kRPersona + rec, pick_[p].persona);
+        put(kRGlasses + rec, pick_[p].glasses);
+        put(kRDone + rec, 1);
+        put(kEntryMode + rec, training);
+        put(kEntry + rec, p ? zero : one);
+    }
+    put(kMenuNote, 0);
+    put(kMode, training);
+    return ok;
+}
+
 bool SceneControl::apply(const IMemory& m, IMemoryWriter& w, const Permissions& perm) {
+    const bool quick = quick_;
+    if (quick) {
+        bool ok = quickReady(m, perm);
+        for (uint64_t off : {kOwner, kEntry, kEntryMode, kEntry + kEntryStride, kEntryMode + kEntryStride}) ok = ok && readInfo(m, off);
+        if (!ok) { msg_ = tr("今はトレーニングを始められません"); return false; }
+        QuickPick q;
+        q.pick[0] = pick_[0];
+        q.pick[1] = pick_[1];
+        q.stage = stage_;
+        q.bgm = bgm_;
+        q.side = ownSide_;
+        c_.last = q;
+    }
     auto a = resolve(c_.info, m);
     const auto mode = readInfo(m, kMode), exit = readInfo(m, kExit);
-    if (!a || !c_.configured() || !c_.charChange || !perm.trainingWrites || perm.category != ModeCategory::Training ||
-        !mode || *mode != kModeTraining || !offline(m) || !exit || *exit != 0) {
+    if (!quick && (!a || !c_.configured() || !c_.charChange || !perm.trainingWrites || perm.category != ModeCategory::Training ||
+        !mode || *mode != kModeTraining || !offline(m) || !exit || *exit != 0)) {
         msg_ = tr("今はキャラを変えられません");
         return false;
     }
@@ -399,23 +563,25 @@ bool SceneControl::apply(const IMemory& m, IMemoryWriter& w, const Permissions& 
         int32_t fl = *f & ~(kFlagShadow | kFlagSpecial);
         if (pick_[p].shadow) fl |= kFlagShadow;
         if (ch == 16) fl |= kFlagSpecial;
+        if (quick) fl = p ? fl & ~kFlagHuman : fl | kFlagHuman;  // 1P だけが人、2P はダミー
         bool ok = w.write(at + kPChara, &ch, 4) && w.write(at + kPColor, &co, 4) && w.write(at + kPFlags, &fl, 4);
         ok = ok && w.write(at + kPPersona, &pe, 4) && w.write(at + kPGlasses, &gl, 4);
         if (!ok) { msg_ = tr("書き込めませんでした"); return false; }
     }
     const int32_t st = stage_, bg = bgm_;
     if (!w.write(*a + kStage, &st, 4) || !w.write(*a + kBgm, &bg, 4)) { msg_ = tr("書き込めませんでした"); return false; }
+    if (quick && !startQuick(m, w, perm)) { msg_ = tr("書き込めませんでした"); return false; }  // 内容がそろってから、モードを変える
     const int32_t e = kExitReload;
     if (!w.write(*a + kExit, &e, 4)) { msg_ = tr("書き込めませんでした"); return false; }
     force_ = true;
     fixTicks_ = 1800;
-    msg_ = tr("キャラを変えて読み直します");
+    msg_ = quick ? tr("トレーニングを始めます") : tr("キャラを変えて読み直します");
     return true;
 }
 
 UiWindow SceneControl::menuWindow() const {
     UiWindow w;
-    w.title = tr("キャラクター・ステージ・曲");
+    w.title = quick_ ? tr("トレーニングを始める") : tr("キャラクター・ステージ・曲");
     w.caption = "TRAINING";
     int r = 0;
     auto section = [&](const char* name) { UiRow s; s.kind = UiRow::Kind::Section; s.label = name; w.rows.push_back(s); };
@@ -430,6 +596,10 @@ UiWindow SceneControl::menuWindow() const {
         w.rows.push_back(f);
     };
     const std::string of = " / " + std::to_string(colors_);
+    if (quick_) {
+        section(tr("操作"));
+        field(tr("操作する側"), ownSide_ ? "2P" : "1P");
+    }
     for (int p = 0; p < 2; ++p) {
         const CharPick& c = pick_[p];
         const bool sh = charaHasShadow(c.chara), pe = charaHasPersona(c.chara);
@@ -453,11 +623,11 @@ UiWindow SceneControl::menuWindow() const {
     }
     UiRow go;
     go.kind = UiRow::Kind::Button;
-    go.label = tr("この内容で試合を読み直す");
-    go.selected = row_ == kRowGo;
+    go.label = quick_ ? tr("この内容でトレーニングを始める") : tr("この内容で試合を読み直す");
+    go.selected = lineOf(row_) == kRowGo;
     w.rows.push_back(go);
     w.hints = {{"↑↓", tr("選ぶ")}, {"←→", tr("変える")}, {"A / Enter", tr("決定")}, {"B / Backspace", tr("閉じる")},
-               {tr("LB・RB / C・D / テンキー7・9"), tr("10 ずつ変える")}, {"SELECT", tr("ダミーの行動へ")}};
+               {tr("LB・RB / C・D / テンキー7・9"), tr("10 ずつ変える")}, {"SELECT", quick_ ? tr("ツールへ") : tr("ダミーの行動へ")}};
     // 絵: 最後に選んでいた側のキャラと、今のステージ
     const CharPick& c = pick_[side_];
     auto& v = w.preview;

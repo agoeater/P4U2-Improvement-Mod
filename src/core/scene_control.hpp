@@ -16,6 +16,23 @@
 
 namespace p4im {
 
+struct CharPick {
+    int chara = 0;
+    bool shadow = false;
+    int color = 0;
+    int persona = 0;   // ペルソナの色
+    int glasses = -1;  // メガネの色。-1 = なし
+};
+
+// メインメニューから直接トレーニングに入るときの内容。前回のトレーニングを覚えておく
+struct QuickPick {
+    CharPick pick[2];
+    int stage = -1, bgm = -1;  // -1 = まだ覚えていない
+    int side = 0;              // 0 = 1P 側、1 = 2P 側を動かす
+    std::string text() const;
+    static std::optional<QuickPick> parse(const std::string& s);  // 形がおかしければ無し
+};
+
 struct SceneConfig {
     AddrExpr info;    // 試合の情報の先頭（+0x90 がモード）
     AddrExpr net;     // 通信の情報の先頭（+0x2D4 が 0 以外なら通信中）
@@ -29,17 +46,14 @@ struct SceneConfig {
     std::vector<int64_t> skipModes; // 飛ばしてよいモード（4 = オンラインは書いても無視）
     bool charChange = false;
     int colorMax = 28;              // 一覧から読めないときに使う色の数
+    bool quick = false;             // メインメニューから直接トレーニングに入れるようにする
+    std::vector<int64_t> quickScenes;  // 入ってよい場面（メインメニュー）
+    std::optional<QuickPick> last;  // 前回の内容（mod が書く）
+    std::vector<int> stagesOwned, bgmOwned;  // 選べるもの（キャラ選択で見えた一覧。mod が書く）
+    int colorsOwned = 0;
     std::map<int, std::string> bgmNames, stageNames;  // ini で付けた名前
     bool configured() const { return info.valid && net.valid && vsCtr.valid && tasks.valid && loadTaskVtable != 0; }
     static SceneConfig fromIni(const Ini& ini);
-};
-
-struct CharPick {
-    int chara = 0;
-    bool shadow = false;
-    int color = 0;
-    int persona = 0;   // ペルソナの色
-    int glasses = -1;  // メガネの色。-1 = なし
 };
 
 const char* charaName(int id);     // 今の言語で
@@ -78,6 +92,13 @@ public:
     std::vector<int> ownedBgm(const IMemory& m) const;  // 選べる曲。キャラ選択を一度も開いていなければ空
     bool setBgm(const IMemory& m, IMemoryWriter& w, int id) const;  // 次に読み直したときの曲
     int bgm() const { return bgm_; }
+    // メインメニューから直接トレーニングに入れるか（通信していない・場面の切り替え中でない）
+    bool quickReady(const IMemory& m, const Permissions& perm) const;
+    bool quick() const { return quick_; }
+    int side() const { return ownSide_; }
+    void setBgmOwned(const std::vector<int>& v) { c_.bgmOwned = v; }
+    // トレーニング中に呼ぶ。今の内容と選べるものを覚え、ini に残すもの（キーと値）を返す
+    std::vector<std::pair<std::string, std::string>> remember(const IMemory& m, int ownSide);
     int colors() const { return colors_; }
     int skipped() const { return skipped_; }
     const std::string& message() const { return msg_; }
@@ -95,7 +116,14 @@ private:
     void tickFixType(const IMemory& m, IMemoryWriter& w);
 
     SceneConfig c_;
+    bool startQuick(const IMemory& m, IMemoryWriter& w, const Permissions& perm);
+    bool loadLists(const IMemory& m);
+    int rows() const;
+    int lineOf(int row) const;  // 画面の行 → 項目の番号（操作する側は -1）
+
     bool open_ = false, kept_ = false;
+    bool quick_ = false;      // メインメニューで開いた
+    int ownSide_ = 0;
     int row_ = 0, side_ = 0;  // side_ = 絵に出す側
     CharPick pick_[2];
     int stage_ = 0, bgm_ = 0, colors_ = 28;

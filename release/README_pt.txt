@@ -1,4 +1,4 @@
-﻿P4U2 Improvement Mod  v16
+﻿P4U2 Improvement Mod  v17
 Para a versão Steam de Persona 4 Arena Ultimax (não oficial)
 
 == Leia antes de usar ==
@@ -41,6 +41,11 @@ Essas teclas não chegam ao jogo (por padrão o jogo também usa TAB como START;
   reiniciar o jogo
 - Pular a tela de versus com um botão (offline)
 - Evolução do seu grau, cor e PSR online, além de ping e rollback durante as partidas
+- Iniciar o treino pelo menu principal: pressione HOME, escolha personagens, cenário, música e o lado a controlar (1P
+  ou 2P) e comece direto. O mod lembra a última configuração, então basta HOME e confirmar. Na primeira vez, entre uma
+  vez no Modo Treino do jeito normal.
+- A linha de redução também mostra a taxa de combo de cada personagem, o tipo Sombra (90%) e o rival desperto
+  (62.5%)
 As imagens do menu HOME são criadas a partir dos arquivos do seu próprio jogo na primeira vez que você o abre.
 
 == Paletas (arquivos de cor feitos por você) ==

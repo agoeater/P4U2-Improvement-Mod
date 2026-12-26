@@ -594,6 +594,71 @@ TEST(integration_training_draws_online_never_reads_boxes) {
     CHECK(!c.panelLines().empty());
 }
 
+// 計測用の記録: 試合と試合の間の場面と時間。既定ではオフで、ゲームには何も書かない
+TEST(flow_log_between_matches) {
+    CHECK(!OnlineConfig::fromIni(defaultIni(), nullptr).flow && OnlineConfig::fromIni(defaultIni(), nullptr).scene.valid);
+    FakeGame g;
+    constexpr uint64_t R = FakeGame::ROOM, Q = FakeGame::MATCH, SC = FakeGame::MAIN + 0x1500, ME = 0x220000000ull, OPP = 0x220001000ull;
+    OnlineConfig cfg;
+    cfg.data = AddrExpr::parse("$main+0x100000");
+    cfg.session = AddrExpr::parse("$main+0x110000");
+    cfg.match = AddrExpr::parse("$main+0x130000");
+    cfg.scene = AddrExpr::parse("$main+0x1500");
+    double t = 100;
+    for (uint64_t a : {Q, Q + 4, Q + 0xBC, Q + 0xDC, R + 0x18460, R + 0x18464}) g.m.set<int32_t>(a, 0);
+    g.m.set<uint8_t>(R + 0x18468, 2);
+    g.m.set<uint64_t>(R + 0x18978, ME); g.m.set<uint64_t>(R + 0x189B0, ME); g.m.set<uint64_t>(R + 0x189B8, OPP);
+    for (int i = 0; i < 0x80; ++i) { g.m.set<uint8_t>(ME + i, 0); g.m.set<uint8_t>(OPP + i, 0); }
+    g.m.set<uint32_t>(ME + 0x38, 0x100A); g.m.set<uint32_t>(OPP + 0x38, 0x100B);
+    auto scene = [&](int n) { g.m.set<int32_t>(SC, n); };
+    auto play = [&](FlowLog& f, double seconds, bool press = false) {
+        for (int i = 0; i < static_cast<int>(seconds * 10 + 0.5); ++i) { f.tick(g.m, t, "T", press && i == 0); t += 0.1; }
+    };
+    auto join = [](const std::vector<std::string>& v) { std::string s; for (auto& l : v) s += l + "\n"; return s; };
+    auto match = [&](FlowLog& f) {  // 試合 → 勝利画面 → 結果 → 部屋 → キャラ選択 → 対戦カード → 試合
+        g.m.set<int32_t>(Q, 7); g.m.set<int32_t>(Q + 0x2D4, 1);
+        scene(0xC); play(f, 5, true);
+        CHECK(f.takeLines().empty());  // 試合中は渡さない
+        scene(0xD); play(f, 3, true);
+        scene(0x1C); play(f, 4);
+        g.m.set<int32_t>(Q + 0x2D4, 0);
+        g.m.set<uint32_t>(ME + 0x38, 0x2); g.m.set<uint32_t>(OPP + 0x38, 0x3);
+        scene(0x19); play(f, 2);
+        g.m.set<uint32_t>(ME + 0x38, 0xA); play(f, 1, true);
+        g.m.set<uint32_t>(OPP + 0x38, 0xB); play(f, 1);
+        g.m.set<int32_t>(Q + 0x2D4, 1);
+        scene(7); play(f, 6, true);
+        scene(0xB); play(f, 2);
+        scene(0xC); play(f, 1);
+    };
+    // オフなら何も残さない
+    FlowLog off(cfg);
+    match(off);
+    g.m.set<int32_t>(Q, 0); play(off, 0.1);
+    CHECK(off.takeLines().empty());
+    // オン
+    cfg.flow = true;
+    FlowLog f(cfg);
+    match(f);
+    CHECK(f.takeLines().empty());
+    scene(0xD); play(f, 0.1);
+    const std::string s = join(f.takeLines());
+    CHECK(s.find("まとめ\t次の試合へ\t合計 19.00 秒 / 勝利画面 3.00 秒（ボタン 1 回） / 試合結果 4.00 秒（ボタン 0 回） / メニュー・部屋 4.00 秒（ボタン 1 回）"
+                 " / キャラ選択 6.00 秒（ボタン 1 回） / 対戦カード 2.00 秒（ボタン 0 回） / 自分の準備完了 9.00 秒後 / 相手の準備完了 10.00 秒後") != std::string::npos);
+    CHECK(s.find("ボタン\t試合\n") == std::string::npos && s.find("ボタン\t勝利画面") != std::string::npos);  // 試合中のボタンは残さない
+    // オンラインを抜けたら、途中でまとめて終わる
+    g.m.set<int32_t>(Q, 0); play(f, 0.2);
+    const std::string e = join(f.takeLines());
+    CHECK(e.find("まとめ\t次の試合なし") != std::string::npos && e.find("オンライン終了") != std::string::npos);
+    // 観戦は数えない
+    g.m.set<int32_t>(Q, 7); g.m.set<int32_t>(Q + 0x2D4, 1); g.m.set<int32_t>(Q + 0x2DC, 2);
+    scene(0xC); play(f, 1); scene(0xD); play(f, 1); scene(0xC); play(f, 1); g.m.set<int32_t>(Q, 0); play(f, 0.1);
+    CHECK(join(f.takeLines()).find("まとめ") == std::string::npos);
+    // 読めない値があっても落ちない
+    g.m.set<int32_t>(Q, 7); g.m.set<uint64_t>(R + 0x18978, 0x7FF000000000ull); scene(7); play(f, 0.2);
+    CHECK(join(f.takeLines()).find("-/-") != std::string::npos);
+}
+
 TEST(online_match_recorded) {
     FakeGame g;
     std::vector<std::string> warn;
@@ -954,6 +1019,43 @@ TEST(integration_combo_char_rate) {
     CHECK(has("× コンボレート 65%") && !has("70%"));  // 逆なら 2P の値
     g.m.set<uint8_t>(FakeGame::P2 + 0x7D, 0); run();
     CHECK(!has("コンボレート") && has("コンボ補正") && has("次の攻撃のダメージ"));  // 読めない・変な値なら前と同じ表示
+    CHECK(!has("覚醒") && !has("シャドウ"));  // 設定が無ければ出さない
+}
+
+// 相手の覚醒と、攻撃側のシャドウタイプの補正
+TEST(integration_combo_awake_and_shadow) {
+    const auto def = GameLayout::fromIni(defaultIni(), nullptr).combo;
+    CHECK(def.awake.valid && def.awakeRate == 62.5 && def.shadow.valid && def.shadowRate == 90 && def.shadowStride == 0x28);
+    FakeGame g;
+    std::vector<std::string> warn;
+    const std::string base = g.ini + "\n[combo]\npoints = 0x78:i32\nrate_table = $main+0x4000\nstun_table = $main+0x4100\nentries = 2\nstep = 100\nchar_rate = 0x7D:u8\n"
+                                     "awake = 0x80:u32&0x400\nawake_rate = 62.5\nshadow = $main+0x4200\n";
+    for (uint64_t p : {FakeGame::P1, FakeGame::P2}) { g.m.set<int32_t>(p + 0x78, 0); g.m.set<int32_t>(p + 0x7C, 0); g.m.set<uint8_t>(p + 0x7D, 60); g.m.set<uint32_t>(p + 0x80, 0x110); }
+    for (int i = 0; i < 2; ++i) { g.m.set<int32_t>(FakeGame::MAIN + 0x4000 + i * 4, i ? 92 : 100); g.m.set<int32_t>(FakeGame::MAIN + 0x4100 + i * 4, 0); }
+    g.m.set<int32_t>(FakeGame::MAIN + 0x4200, 4);
+    g.m.set<int32_t>(FakeGame::MAIN + 0x4228, 0);
+    double t = 0;
+    for (const bool withShadow : {false, true}) {
+        Ini ini = Ini::parse(base + (withShadow ? "shadow_rate = 90\n" : ""));
+        Controller c(Settings::fromIni(ini, &warn), GameLayout::fromIni(ini, &warn));
+        CHECK(warn.empty());
+        auto run = [&](int n = 1) { for (int i = 0; i < n; ++i) { t += 1.0 / 60; c.tick(g.m, t, 1920, 1080); } };
+        auto has = [&](const char* s) { std::string all; for (auto& l : c.panelLines()) all += l + "\n"; return all.find(s) != std::string::npos; };
+        auto hit = [&](uint64_t p, bool on) { g.m.set<int32_t>(p + 0x24, on); g.m.set<uint32_t>(p + 0x20, !on); };
+        run(5);
+        hit(FakeGame::P2, true); run();
+        CHECK(has("× コンボレート 60%") && !has("覚醒") && has("× シャドウ 90%") == withShadow);  // 1P がシャドウ
+        g.m.set<uint32_t>(FakeGame::P2 + 0x80, 0x510); run();
+        CHECK(has(withShadow ? "× シャドウ 90% × 相手が覚醒 62.5% × コンボレート 60%" : "× 相手が覚醒 62.5% × コンボレート 60%"));
+        hit(FakeGame::P2, false); run();
+        g.m.set<uint32_t>(FakeGame::P2 + 0x80, 0x110); run();
+        CHECK(has("× 相手が覚醒 62.5%"));  // コンボの後は、そのコンボの間の状態を残す
+        hit(FakeGame::P1, true); run();
+        CHECK(!has("覚醒") && !has("シャドウ"));  // 攻撃側が逆なら出ない
+        g.m.set<uint32_t>(FakeGame::P2 + 0x80, 0x510); run();
+        CHECK(!has("覚醒"));                       // 攻撃している側が覚醒していても、与えるダメージには関係しない
+        g.m.set<uint32_t>(FakeGame::P2 + 0x80, 0x110); hit(FakeGame::P1, false); run();
+    }
 }
 
 TEST(integration_calibration) {
@@ -2057,6 +2159,103 @@ TEST(char_change_refused) {
     CHECK(!s.openMenu(m, trainingPerm()));            // オンラインのトレーニング
     CHECK(!s.apply(m, m, trainingPerm()));
     CHECK(m.writes == 0);
+}
+
+// メインメニューから直接トレーニングを始める
+namespace {
+SceneConfig quickCfg(const std::string& more = "") {
+    return SceneConfig::fromIni(Ini::parse(
+        "[scene]\nvs_skip=true\nvs_skip_modes=9\nchar_change=true\nchar_color_max=28\nquick_training=true\nquick_scenes=25\n"
+        "info=$main+0xD0DDF0\nnet=$main+0x9153E0\nvs_ctr=$main+0x1490960\ntasks=$main+0xD0EF58\nload_task_vtable=0x599250\nselect=$main+0xEC1BC0\n" + more));
+}
+void menuMem(FakeMemory& m) {
+    sceneMem(m, 13, 3);
+    m.set<int32_t>(G + 0x94, 25); m.set<int32_t>(N, 0); m.set<int32_t>(G + 0xC6C, 2); m.set<int32_t>(G + 0x98, 0xFFFF); m.set<int32_t>(G + 0xBD4, 0); m.set<int32_t>(G + 0x4A4, 1);
+    for (uint64_t p : {0, 1}) { m.set<int32_t>(G + 0x180 + p * 0x1DC, 0); m.set<int32_t>(G + 0x184 + p * 0x1DC, 13); }
+    m.set<int32_t>(G + 0x490, 1);
+}
+Permissions menuPerm() { Permissions p; p.category = ModeCategory::Menu; p.sound = true; return p; }
+}  // namespace
+TEST(quick_training_starts_from_menu) {
+    FakeMemory m; menuMem(m);
+    SceneControl s(quickCfg("quick_last=3,1,5,6,-1, 4,0,2,2,7, 33,68,1\nstages_owned=12,33\n[tools]\nbgm_owned=0,68\n"));
+    CHECK(s.quickReady(m, menuPerm()) && s.openMenu(m, menuPerm()) && s.quick());
+    CHECK(s.pick(0).chara == 3 && s.pick(0).shadow && s.pick(0).persona == 6 && s.pick(1).glasses == 7 && s.stage() == 33 && s.bgm() == 68 && s.side() == 1);  // 前回の内容
+    CHECK(m.writes == 0);
+    CHECK(s.onKey(MenuKey::Enter));                      // 前回と同じなら決定だけで始まる
+    CHECK(s.apply(m, m, menuPerm()));
+    CHECK(m.get<int32_t>(G + 0x90) == 9 && m.get<int32_t>(G + 0xBD0) == 5 && m.get<int32_t>(G + 0x4A4) == 0);
+    CHECK(m.get<int32_t>(G + 0x180) == 1 && m.get<int32_t>(G + 0x35C) == 0 && m.get<int32_t>(G + 0x184) == 9 && m.get<int32_t>(G + 0x360) == 9);
+    CHECK(m.get<int32_t>(G + 0x454) == 3 && m.get<int32_t>(G + 0x468) == 5 && m.get<int32_t>(G + 0x47C) == 4 && m.get<int32_t>(G + 0x490) == 0);
+    CHECK(m.get<int32_t>(G + 0x4A8) == 33 && m.get<int32_t>(G + 0x4AC) == 68);
+    CHECK(m.get<int32_t>(G + 0x45C) == 1 && m.get<int32_t>(G + 0x484) == 0 && m.get<int32_t>(G + 0x474) == 0x15 && m.get<int32_t>(G + 0xC6C) == 0);
+    CHECK(m.get<int32_t>(G + 0x1B0) == 3 && m.get<int32_t>(G + 0x1B8) == 5 && m.get<int32_t>(G + 0x1BC) == 6 && m.get<int32_t>(G + 0x1C0) == -1 && m.get<int32_t>(G + 0x1E8) == 1);
+    CHECK(m.get<int32_t>(G + 0x38C) == 4 && m.get<int32_t>(G + 0x390) == 0x15 && m.get<int32_t>(G + 0x39C) == 7 && m.get<int32_t>(G + 0x3C4) == 1);
+    CHECK(!s.quickReady(m, menuPerm()));                 // 頼んだあとは、もう一度は頼めない
+    m.set<int32_t>(G + 0xBD0, 0); vsFrames(s, m, 3);
+    CHECK(m.get<int32_t>(V + 0x190) == 0x1000);          // 対戦カードは飛ばす
+}
+TEST(quick_training_menu_rows) {
+    FakeMemory m; menuMem(m);
+    SceneControl s(quickCfg("quick_last=3,1,5,6,-1, 4,0,2,2,7, 33,68,0\nstages_owned=12,33\n"));
+    CHECK(s.openMenu(m, menuPerm()));
+    s.onKey(MenuKey::Down);                              // 決定の次は一番上（操作する側）
+    CHECK(s.side() == 0); s.onKey(MenuKey::Right); CHECK(s.side() == 1);
+    s.onKey(MenuKey::Down); s.onKey(MenuKey::Right); CHECK(s.pick(0).chara == 4);
+    for (int i = 0; i < 5; ++i) s.onKey(MenuKey::Down);
+    s.onKey(MenuKey::Right); CHECK(s.pick(1).chara == 5);
+    for (int i = 0; i < 5; ++i) s.onKey(MenuKey::Down);
+    s.onKey(MenuKey::Right); CHECK(s.stage() == 12);
+    s.onKey(MenuKey::Down); s.onKey(MenuKey::Down);      // 曲 → 決定
+    CHECK(s.onKey(MenuKey::Enter));
+    // 覚えていないときも開ける。壊れた内容は使わない
+    for (const char* bad : {"", "quick_last=1,2,3\n", "quick_last=99,0,0,0,-1,0,0,0,0,-1,0,0,0\n", "quick_last=a,0,0,0,-1,0,0,0,0,-1,0,0,0\n"}) {
+        SceneControl t(quickCfg(bad));
+        CHECK(t.openMenu(m, menuPerm()) && t.pick(0).chara == 0 && t.pick(1).chara == 1 && t.side() == 0);
+    }
+}
+TEST(quick_training_refused) {
+    auto no = [](auto change, Permissions p, SceneConfig c) {
+        FakeMemory m; menuMem(m); change(m);
+        const int before = m.writes;
+        SceneControl s(c);
+        CHECK(!s.quickReady(m, p) && !s.openMenu(m, p) && m.writes == before);
+    };
+    auto same = [](FakeMemory&) {};
+    no([](FakeMemory& m) { m.set<int32_t>(N + 0x2D4, 1); }, menuPerm(), quickCfg());       // 通信中
+    no([](FakeMemory& m) { m.set<int32_t>(G + 0x94, 7); }, menuPerm(), quickCfg());        // メインメニュー以外
+    no([](FakeMemory& m) { m.set<int32_t>(N, 1); }, menuPerm(), quickCfg());               // 同じ場面でも、オンラインの部屋などに入っている
+    no([](FakeMemory& m) { for (int i = 0; i < 4; ++i) m.bytes.erase(N + i); }, menuPerm(), quickCfg());
+    no([](FakeMemory& m) { m.set<int32_t>(G + 0x98, 7); }, menuPerm(), quickCfg());        // 場面の切り替え中
+    no([](FakeMemory& m) { m.set<int32_t>(G + 0xBD0, 2); }, menuPerm(), quickCfg());
+    no([](FakeMemory& m) { m.set<int32_t>(G + 0xBD4, 1); }, menuPerm(), quickCfg());
+    no([](FakeMemory& m) { m.set<int32_t>(G + 0x90, 4); }, menuPerm(), quickCfg());        // モードがオンライン
+    no(same, Permissions{}, quickCfg());                                                    // オフラインと確かめられていない
+    { Permissions p = menuPerm(); p.category = ModeCategory::Online; no(same, p, quickCfg()); }
+    { auto c = quickCfg(); c.quick = false; no(same, menuPerm(), c); }
+    // 開いたあとで通信が始まったら、何も書かない
+    FakeMemory m; menuMem(m);
+    SceneControl s(quickCfg());
+    CHECK(s.openMenu(m, menuPerm()) && s.onKey(MenuKey::Enter));
+    m.set<int32_t>(N + 0x2D4, 1);
+    const int before = m.writes;
+    CHECK(!s.apply(m, m, menuPerm()) && m.writes == before);
+}
+TEST(quick_training_remembers) {
+    FakeMemory m; sceneMem(m, 9, 3);
+    constexpr uint64_t S = 0x140EC1BC0ull;
+    m.set<int32_t>(G + 0x454, 2); m.set<int32_t>(G + 0x468, 5); m.set<int32_t>(G + 0x47C, 4);
+    m.set<int32_t>(S + 0x1EC, 24); m.set<int32_t>(S + 0x4C8, 3); m.set<int32_t>(S + 0x740, 0);
+    for (int i = 0; i < 3; ++i) m.set<int32_t>(S + 0x3EC + i * 4, std::vector<int>{0x1000, 12, 33}[static_cast<size_t>(i)]);
+    SceneControl s(quickCfg());
+    const auto v = s.remember(m, 1);
+    CHECK(v.size() == 3 && v[0].first == "quick_last" && v[1] == std::make_pair(std::string("stages_owned"), std::string("12, 33")) && v[2].second == "24");
+    const auto q = QuickPick::parse(v[0].second);
+    CHECK(q && q->pick[0].chara == 2 && q->pick[0].shadow && q->pick[1].chara == 4 && q->stage == 12 && q->bgm == 32 && q->side == 1);
+    CHECK(s.remember(m, 1).empty());                     // 変わっていなければ書かない
+    CHECK(m.writes == 0);
+    const auto def = SceneConfig::fromIni(defaultIni());
+    CHECK(def.quick && def.quickScenes == std::vector<int64_t>{25});
 }
 
 // ---------------------------------------------------------------- 練習の道具
@@ -3322,6 +3521,7 @@ TEST(i18n_everything_translated) {
     for (auto& f : fs::recursive_directory_iterator(fs::path(P4IM_SOURCE_DIR) / "src")) {
         const std::string name = f.path().filename().u8string(), ext = f.path().extension().u8string();
         if ((ext != ".cpp" && ext != ".hpp") || name.rfind("i18n", 0) == 0) continue;
+        if (name == "flow_log.cpp") continue;  // 計測用のファイルの中身。画面には出ず、ふだんはオフなので訳さない
         ++files;
         std::ifstream in(f.path(), std::ios::binary);
         std::stringstream ss;
