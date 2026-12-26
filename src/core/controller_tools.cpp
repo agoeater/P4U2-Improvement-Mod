@@ -268,6 +268,20 @@ void Controller::requestRestart(const IMemory& mem, IMemoryWriter* writer) {
     updateOpen_ = false;
 }
 
+PerfInfo Controller::perfInfo() const {
+    PerfInfo i;
+    i.clock = online_.clock();
+    if (online_.battle()) {
+        i.scene = online_.playerMatch() ? tr("プレイヤーマッチ") : tr("ランクマッチ");
+        i.delay = delay_.agreed() ? delayFrames(delay_.agreed()) : 3;  // 約束が無ければゲームの標準
+        i.net = net_.matchStats();
+    } else {
+        i.scene = categoryName(perm_.category);
+        if (perm_.category == ModeCategory::Training) i.delay = s_.tools.practiceDelay;
+    }
+    return i;
+}
+
 void Controller::closeTools() {
     toolsOpen_ = padPage_ = colorPage_ = hitPage_ = trainPage_ = restartArmed_ = false;
     padAssign_ = -1;

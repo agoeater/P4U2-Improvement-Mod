@@ -3,6 +3,7 @@
 #include "../core/hitbox.hpp"
 
 #include <algorithm>
+#include <chrono>
 #include <cmath>
 #include <cstring>
 
@@ -46,6 +47,7 @@ void Overlay::setDevice(IDirect3DDevice9* dev) {
     // 前のデバイスはもう無い可能性があるので、解放せずに手放す
     sb_ = nullptr;
     tex_ = nullptr;
+    for (auto& t : sys_) t = nullptr;
     savedRT_ = nullptr;
     for (auto& i : img_) i = {};
     dev_ = dev;
@@ -67,6 +69,7 @@ void Overlay::lost() { releaseAll(); }
 void Overlay::releaseAll() {
     safeRelease(sb_);
     safeRelease(tex_);
+    for (auto& t : sys_) safeRelease(t);
     safeRelease(savedRT_);
     for (auto& i : img_) { safeRelease(i.tex); i = {}; }
     resetAtlas();
@@ -74,6 +77,7 @@ void Overlay::releaseAll() {
 
 void Overlay::resetAtlas() {
     cells_.clear();
+    fresh_.clear();
     penX_ = 0;
     penY_ = 4;  // 左上の 4x4 は塗りつぶし用の白
     shelfH_ = 0;
@@ -98,8 +102,9 @@ bool Overlay::ensureResources() {
     }
     if (!bmp_) return false;
     if (!tex_) {
-        if (FAILED(dev_->CreateTexture(kAtlas, kAtlas, 1, D3DUSAGE_DYNAMIC, D3DFMT_A8R8G8B8, D3DPOOL_DEFAULT, &tex_,
-                                       nullptr))) {
+        for (auto& t : sys_)
+            if (!t && FAILED(dev_->CreateTexture(kAtlas, kAtlas, 1, 0, D3DFMT_A8R8G8B8, D3DPOOL_SYSTEMMEM, &t, nullptr))) { t = nullptr; return false; }
+        if (FAILED(dev_->CreateTexture(kAtlas, kAtlas, 1, 0, D3DFMT_A8R8G8B8, D3DPOOL_DEFAULT, &tex_, nullptr))) {
             tex_ = nullptr;
             return false;
         }
@@ -201,6 +206,7 @@ void Overlay::quad(float l, float t, float r, float b, DWORD tl, DWORD tr, DWORD
 
 void Overlay::flush(IDirect3DTexture9* tex) {
     if (batch_.empty()) return;
+    if (tex == tex_) copyFresh();
     dev_->SetTexture(0, tex);
     dev_->SetFVF(kFVF);
     dev_->SetTextureStageState(0, D3DTSS_TEXCOORDINDEX, 0);
@@ -234,12 +240,27 @@ bool Overlay::reserve(int w, int h, Cell* out) {
 void Overlay::upload(const Cell& c, const std::vector<uint8_t>& alpha) {
     RECT rc{c.x, c.y, c.x + c.w, c.y + c.h};
     D3DLOCKED_RECT lr{};
-    if (FAILED(tex_->LockRect(0, &lr, &rc, 0))) return;
+    if (FAILED(sys_[cur_]->LockRect(0, &lr, &rc, 0))) return;
     for (int y = 0; y < c.h; ++y) {
         auto* dst = reinterpret_cast<uint32_t*>(static_cast<uint8_t*>(lr.pBits) + y * lr.Pitch);
         for (int x = 0; x < c.w; ++x) dst[x] = (static_cast<uint32_t>(alpha[y * c.w + x]) << 24) | 0x00FFFFFF;
     }
-    tex_->UnlockRect(0);
+    sys_[cur_]->UnlockRect(0);
+    fresh_.push_back(rc);
+}
+
+void Overlay::copyFresh() {
+    if (fresh_.empty()) return;
+    IDirect3DSurface9 *from = nullptr, *to = nullptr;
+    if (SUCCEEDED(sys_[cur_]->GetSurfaceLevel(0, &from)) && SUCCEEDED(tex_->GetSurfaceLevel(0, &to)))
+        for (auto& r : fresh_) {
+            const POINT at{r.left, r.top};
+            dev_->UpdateSurface(from, &r, to, &at);
+        }
+    safeRelease(from);
+    safeRelease(to);
+    fresh_.clear();
+    cur_ = (cur_ + 1) % kStaging;
 }
 
 // ---------------------------------------------------------------- 絵
@@ -417,6 +438,7 @@ bool Overlay::glyph(wchar_t ch, int px, bool bold, Cell* out) {
     const uint64_t key = glyphKey(ch, px, bold);
     auto it = cells_.find(key);
     if (it != cells_.end()) { *out = it->second; return true; }
+    const auto began = std::chrono::steady_clock::now();
     Font& f = font(px, bold);
     const int adv = advance(ch, px, bold);
     const int w = std::min(adv + kPad * 2, kGlyphBox), h = std::min(f.height, kGlyphBox);
@@ -432,6 +454,7 @@ bool Overlay::glyph(wchar_t ch, int px, bool bold, Cell* out) {
         for (int x = 0; x < w; ++x) a[y * w + x] = static_cast<uint8_t>((src[y * kGlyphBox + x] >> 8) & 0xFF);
     upload(*out, a);
     cells_[key] = *out;
+    glyphSec_ += std::chrono::duration<double>(std::chrono::steady_clock::now() - began).count();
     return true;
 }
 

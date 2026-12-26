@@ -164,6 +164,7 @@ OnlineConfig OnlineConfig::fromIni(const Ini& ini, std::vector<std::string>* w) 
     addr("scene", c.scene);
     c.flow = ini.getBool("online", "flow_log", false);
     c.log = ini.getBool("online", "log", true);
+    c.perfLog = ini.getBool("online", "perf_log", true);
     c.graph = ini.getBool("online", "graph", true);
     const std::string share = lower(trim(ini.get("online", "share", "all")));
     c.share = share == "off" ? ShareMode::Off : share == "color" ? ShareMode::Color : ShareMode::All;

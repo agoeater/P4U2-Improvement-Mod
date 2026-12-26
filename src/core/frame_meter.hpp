@@ -20,6 +20,8 @@ struct PlayerFrame {
     bool dashing = false;      // 前ダッシュ中（止まる動きも含む）
     bool dashReady = false;    // ダッシュ中で、もう技を出せる
     std::optional<int64_t> hp; // 体力（減ったら、当たったとみなす）
+    bool bodyActive = false;   // 攻撃判定のうち、キャラ本人のものが出ている（ペルソナ・飛び道具だけなら false）
+    bool common = false;       // 移動やジャンプなど、技ではない共通の動作
 };
 
 struct MoveSummary {
@@ -47,15 +49,20 @@ private:
         uint64_t start = 0;
         int startup = 0, active = 0, recovery = 0;
         bool sawActive = false;
+        bool common = false;   // 技ではない動作で始まった
     };
     void step(int p, const PlayerFrame& f);
-    void relabel(int p, uint64_t from, FrameKind kind);
+    void relabel(int p, uint64_t from, uint64_t to, FrameKind was, FrameKind kind);
+    bool pushLate(int p, const PlayerFrame& f);
 
     size_t cap_;
     uint64_t frame_ = 0;
     std::deque<FrameKind> rows_[2];
     std::deque<uint8_t> inv_[2];
     Seg seg_[2];
+    // 本人が先に動けるようになった技。あとからペルソナや飛び道具の攻撃が出たら、この技の続きとして数える
+    struct Late { bool on = false; Seg seg; uint64_t end = 0; };
+    Late late_[2];
     std::optional<MoveSummary> last_[2];
     std::optional<int> advantage_;
     bool interaction_ = false;            // どちらかがのけぞり／ガード硬直になった

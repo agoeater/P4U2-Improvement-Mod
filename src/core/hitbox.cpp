@@ -1,4 +1,5 @@
 #include "hitbox.hpp"
+#include "i18n.hpp"
 
 #include <algorithm>
 #include <cmath>
@@ -45,6 +46,16 @@ std::vector<ScreenRect> projectBoxes(const CharSnapshot& c, int player, const Ca
         out.push_back(r);
     }
     return out;
+}
+
+std::string invLabel(uint8_t inv) {
+    if (inv & kInvAll) return inv & kInvNotThrow && !(inv & kInvThrow) ? tr("投げ可") : "";
+    if (inv & kInvPoint) return "";
+    if (inv & kInvHead) return tr("頭");
+    if (inv & kInvFoot) return tr("足");
+    if (inv & kInvChest) return tr("牽制");
+    if (inv & kInvShot) return tr("飛");
+    return "";
 }
 
 bool BoxFilter::shows(const ScreenRect& r) const {

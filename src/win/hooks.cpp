@@ -86,6 +86,7 @@ HRESULT STDMETHODCALLTYPE hkPresent(IDirect3DDevice9* dev, const RECT* s, const 
     ++t_inPresent;
     Mod::instance().onPresent(dev);
     HRESULT hr = oPresent(dev, s, d, w, r);
+    if (t_inPresent == 1) Mod::instance().onPresented();
     --t_inPresent;
     return hr;
 }
@@ -109,6 +110,7 @@ HRESULT STDMETHODCALLTYPE hkPresentEx(IDirect3DDevice9Ex* dev, const RECT* s, co
     ++t_inPresent;
     Mod::instance().onPresent(dev);
     HRESULT hr = oPresentEx(dev, s, d, w, r, f);
+    if (t_inPresent == 1) Mod::instance().onPresented();
     --t_inPresent;
     return hr;
 }
@@ -124,7 +126,9 @@ HRESULT STDMETHODCALLTYPE hkSwapPresent(IDirect3DSwapChain9* sc, const RECT* s, 
             dev->Release();
         }
     }
-    return oSwapPresent(sc, s, d, w, r, f);
+    const HRESULT hr = oSwapPresent(sc, s, d, w, r, f);
+    if (t_inPresent == 0) Mod::instance().onPresented();
+    return hr;
 }
 
 void hookDevice(IDirect3DDevice9* dev, bool isEx) {

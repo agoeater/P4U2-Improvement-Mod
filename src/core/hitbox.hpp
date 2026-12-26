@@ -12,7 +12,13 @@ namespace p4im {
 enum class BoxKind : uint8_t { Hurt, Hit, Push, Throw, Other };
 
 // 無敵の種類（組み合わせ）
-enum : uint8_t { kInvAll = 1, kInvThrow = 2, kInvPoint = 4 };  // 全身・投げ・一部の攻撃を受け止める（ガードポイントなど）
+enum : uint8_t {
+    kInvAll = 1, kInvThrow = 2, kInvPoint = 4,  // 全身・投げ・攻撃を受け止める（ガードポイントなど）
+    kInvHead = 8, kInvFoot = 16, kInvChest = 32, // その属性の攻撃だけ（頭・足・牽制）
+    kInvShot = 64,                              // 飛び道具だけ
+    kInvNotThrow = 128,                         // kInvAll と一緒に付く。投げには当たる
+    kInvPart = kInvHead | kInvFoot | kInvChest | kInvShot,
+};
 
 struct Box {
     BoxKind kind = BoxKind::Hurt;
@@ -56,6 +62,9 @@ struct ScreenRect {
     bool spent = false;
 };
 
+// 一部の攻撃だけの無敵の短い印（「頭」など。訳したもの。全身無敵など、色だけで分かるものは空）
+std::string invLabel(uint8_t inv);
+
 // 判定の色と描き方
 struct Colors {
     uint32_t hurt = 0x6000C000, hurtEdge = 0xFF00FF00;
@@ -63,6 +72,7 @@ struct Colors {
     uint32_t origin = 0xFFFFFFFF;
     uint32_t invuln = 0x50FFFFFF, invulnEdge = 0xFFFFFFFF;  // 全身無敵のときの喰らい判定
     uint32_t point = 0x50A050FF, pointEdge = 0xFFB070FF;     // 攻撃を受け止める状態のときの喰らい判定
+    uint32_t part = 0x505C8CFF, partEdge = 0xFF6C9CFF;       // 頭属性だけ・飛び道具だけなど、一部の攻撃に無敵のとき
     uint32_t push = 0x38FFE040, pushEdge = 0xFFFFE040;       // 押し合い判定
     uint32_t pushInv = 0xFF40E0FF;                           // 投げ無敵のときの押し合い判定の線
     uint32_t throwFill = 0x40FF40FF, throwEdge = 0xFFFF60FF; // 投げ間合い

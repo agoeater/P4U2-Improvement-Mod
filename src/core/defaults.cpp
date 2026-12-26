@@ -45,9 +45,13 @@ hitstun = 0x3A8:u32&0x4
 blockstun = 0x22FC:u32&0x100
 state_name = 0x20E0:u8
 attack_ready = 0x230C:u32&0x10000000
-invuln = 0x22FC:u32&0x80000, 0x19C:u32&0x80000000, 0x3A8:u32&0x800
+invuln = 0x22FC:u32&0x80000, 0x3A8:u32&0x800
 invuln_throw = 0x231C:i32>0
 invuln_point = 0xB90:i32>0, 0xB94:u32&0x6
+armor = 0xBA0:i32>0
+guard_type = 0xB98:i32
+guard_flags = 0xB94:u32
+guard_attr = 0xBB4:i32
 [boxes]
 hurt_ptr = 0x68:u64
 hurt_count = 0xF4:i32
@@ -285,6 +289,7 @@ const std::vector<Section>& sections() {
             {"room_mods", "true", N_("プレイヤーマッチの部屋で、同じ mod を入れている人を見分けて名前を出すか（部屋にいる人に短い合図を送り、相手からも見えます。名前は保存も送信もしません）")},
             {"graph", "true", N_("オンラインの対戦中、右下に ping とロールバックのグラフを出すか")},
             {"log", "true", N_("オンラインの試合の結果を p4u2im_rank.csv に残す（段位とカラーのグラフに使います）")},
+            {"perf_log", "true", N_("対戦ごとのフレームレート・mod の処理時間・回線・入力遅延を p4u2im_perf.csv に、遅れたコマを p4u2im_slow.csv に残す（カクつきの原因を調べるため。名前は入らず、送信もしません）")},
         }},
         {"update", "", {
             {"check", "true", N_("起動したときに、新しい版が出ているか GitHub の公開ページで確かめるか（入れ替えるのは、画面で「アップデートする」を選んだときだけ）")},

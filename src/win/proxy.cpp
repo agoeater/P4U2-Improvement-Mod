@@ -11,11 +11,13 @@
 #include "hooks.hpp"
 #include "log.hpp"
 #include "mod.hpp"
+#include "restart.hpp"
 #include "../core/i18n.hpp"
 
 namespace {
 
 HMODULE g_self = nullptr;
+bool g_restarted = false;  // メニューの再起動で始まった
 HMODULE g_real = nullptr;
 INIT_ONCE g_once = INIT_ONCE_STATIC_INIT;
 
@@ -31,6 +33,7 @@ BOOL CALLBACK loadReal(PINIT_ONCE, PVOID, PVOID*) {
     const std::wstring dir = dirOf(g_self);
     p4im::win::Log::open(dir + L"\\p4u2im.log");
     p4im::win::Mod::instance().loadSettings(dir);
+    if (g_restarted) p4im::win::Log::line(p4im::tr("メニューからの再起動で始まりました"));
 
     std::wstring chain = p4im::win::Mod::instance().chainD3d9();
     if (chain.empty() && GetFileAttributesW((dir + L"\\d3d9_chain.dll").c_str()) != INVALID_FILE_ATTRIBUTES) chain = L"d3d9_chain.dll";
@@ -134,6 +137,7 @@ BOOL WINAPI DllMain(HINSTANCE inst, DWORD reason, LPVOID) {
     if (reason == DLL_PROCESS_ATTACH) {
         g_self = inst;
         DisableThreadLibraryCalls(inst);
+        g_restarted = p4im::win::waitForOldGame();
     } else if (reason == DLL_PROCESS_DETACH) {
         p4im::win::Log::close();
     }

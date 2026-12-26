@@ -299,6 +299,7 @@ void drawHitboxes(Overlay& o, const std::vector<ScreenRect>& rects, const std::v
         }
         if (r.inv & kInvAll) return {col.invuln, col.invulnEdge};
         if (r.inv & kInvPoint) return {col.point, col.pointEdge};
+        if (r.inv & kInvPart) return {col.part, col.partEdge};
         return {col.hurt, col.hurtEdge};
     };
     for (auto& r : rects)
@@ -311,6 +312,17 @@ void drawHitboxes(Overlay& o, const std::vector<ScreenRect>& rects, const std::v
         o.fill(r.left, r.bottom - n, r.right, r.bottom, c);
         o.fill(r.left, r.top + n, r.left + n, r.bottom - n, c);
         o.fill(r.right - n, r.top + n, r.right, r.bottom - n, c);
+    }
+    // 一部の攻撃だけの無敵は、色だけでは分からないので、いちばん上の喰らい判定の上に名前を出す
+    for (int p = 0; p < 3; ++p) {
+        const ScreenRect* top = nullptr;
+        for (auto& r : rects)
+            if (r.kind == BoxKind::Hurt && r.player == p && (r.inv & (kInvPart | kInvNotThrow)) && (!top || r.top < top->top)) top = &r;
+        const std::string name = top ? invLabel(top->inv) : "";
+        if (name.empty()) continue;
+        const float px = 14 * s, half = o.measure(name, px, true) / 2 + 6 * s, cx = (top->left + top->right) / 2, y = std::max(12 * s, top->top - 14 * s);
+        o.round(cx - half, y - 10 * s, cx + half, y + 10 * s, 4 * s, kBgPanel);
+        o.text(name, cx, y, px, true, top->inv & kInvAll ? col.invulnEdge : col.partEdge, Align::Center);
     }
     for (auto& p : origins) {
         o.fill(p.first - 6 * s, p.second - 1, p.first + 6 * s, p.second + 1, col.origin);
@@ -493,8 +505,8 @@ void drawFrameMeter(Overlay& o, const FrameMeter& fm, int w, int h, float s) {
             const float x = x0 + (off + i) * cell;
             const DWORD c = kindColor(row[i]);
             o.gradientV(x, y, x + cell - 1, y + rowH, c, darker(c));
-            if (i < inv.size() && inv[i])  // 白 = 全身無敵、紫 = 攻撃を受け止める、水色 = 投げ無敵
-                o.fill(x, y + rowH + 1, x + cell - 1, y + rowH + 1 + invH, inv[i] & kInvAll ? 0xFFFFFFFF : inv[i] & kInvPoint ? 0xFFB070FF : 0xFF40E0FF);
+            if (i < inv.size() && inv[i])  // 白 = 全身無敵、紫 = 攻撃を受け止める、青 = 一部の攻撃だけ、水色 = 投げ無敵
+                o.fill(x, y + rowH + 1, x + cell - 1, y + rowH + 1 + invH, inv[i] & kInvAll ? 0xFFFFFFFF : inv[i] & kInvPoint ? 0xFFB070FF : inv[i] & kInvPart ? 0xFF6C9CFF : 0xFF40E0FF);
         }
         y = std::round(y + rowH + invH + gap);
     }

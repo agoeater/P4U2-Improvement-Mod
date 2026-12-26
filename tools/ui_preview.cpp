@@ -484,6 +484,12 @@ int wmain(int argc, wchar_t** argv) {
         add(1256, 383, 1443, 949, BoxKind::Hurt, 1);
         layerBoxes(v);
         shot(L"boxes.bmp", [&](int, int) { drawHitboxes(o, v, {{570 * s, 947 * s}, {1350 * s, 947 * s}}, Colors{}, s); });
+        // 一部の攻撃だけの無敵の名前
+        std::vector<ScreenRect> q;
+        q.push_back({458 * s, 438 * s, 655 * s, 972 * s, BoxKind::Hurt, 0, kInvHead});
+        q.push_back({600 * s, 520 * s, 760 * s, 640 * s, BoxKind::Hurt, 0, kInvHead});
+        q.push_back({1256 * s, 383 * s, 1443 * s, 949 * s, BoxKind::Hurt, 1, kInvAll | kInvNotThrow});
+        shot(L"boxes_inv.bmp", [&](int, int) { drawHitboxes(o, q, {{570 * s, 947 * s}, {1350 * s, 947 * s}}, Colors{}, s); });
     }
     {   // 16:9 でない画面の、余りの帯には何も描かないこと（帯はゲームが塗り直さないので、描くと残る）
         const GameRect g = gameRect(W, H);

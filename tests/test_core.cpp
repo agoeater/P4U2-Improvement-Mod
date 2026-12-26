@@ -13,6 +13,8 @@
 #include <string>
 #include <vector>
 
+#include "../src/core/perf_log.hpp"
+#include "../src/core/version.hpp"
 #include "../src/core/input_delay.hpp"
 #include "../src/core/bgm_pack.hpp"
 #include "../src/core/config.hpp"
@@ -376,6 +378,79 @@ TEST(frame_meter_block_advantage) {
     CHECK(row[0] == FrameKind::Startup && row[4] == FrameKind::Active && row[7] == FrameKind::Recovery &&
           row[17] == FrameKind::Idle);
     CHECK(fm.row(1)[4] == FrameKind::Blockstun && fm.row(1)[20] == FrameKind::Idle);
+}
+
+TEST(frame_meter_late_persona_attack) {
+    // 本人が先に動けるようになってから出るペルソナの攻撃は、元の技の続き。
+    // x 動けない / . 動ける / A 本人の判定 / P ペルソナの判定（動けない） / a ペルソナの判定（動ける） / j ジャンプ中 / J ジャンプ中にペルソナの判定 / G ガード硬直
+    auto run = [](const char* s) {
+        FrameMeter m(400);
+        for (; *s; ++s) {
+            PlayerFrame f;
+            const char c = *s;
+            f.actionable = c == '.' || c == 'a';
+            f.hitboxActive = c == 'A' || c == 'P' || c == 'a' || c == 'J';
+            f.bodyActive = c == 'A';
+            f.common = f.actionable || c == 'j' || c == 'J' || c == 'G';
+            f.blockstun = c == 'G';
+            m.push(f, PlayerFrame{});
+        }
+        return m;
+    };
+    auto is = [](const FrameMeter& m, int s, int a, int r) { const auto v = m.lastMove(0); return v && v->startup == s && v->active == a && v->recovery == r; };
+    CHECK(is(run("xxxxx....aaa...."), 10, 3, 0));       // 動けるようになった 4F 後に攻撃
+    CHECK(run("xxxxx....aaa..").row(0)[2] == FrameKind::Startup && run("xxxxx....aaa..").row(0)[6] == FrameKind::Idle && run("xxxxx....aaa..").row(0)[9] == FrameKind::Active);
+    CHECK(is(run("xxxxx..jjJJJjj.."), 10, 3, 0));       // ジャンプしている間に攻撃
+    CHECK(is(run("xxxPPxxx...aaa.."), 4, 5, 3));        // 2 段目があとから出る（硬直は 1 段目のまま）
+    CHECK(is(run("xxxPPaa....a...."), 4, 5, 0));        // 出ている途中で動けるようになった
+    CHECK(is(run("xxxxx...xxAAxxx."), 3, 2, 3));        // 次の技を出したら、そちらを数える
+    CHECK(is(run("xxxxx..jjxxAAxxx."), 3, 2, 3));       // ジャンプから出した技は、技になった所から数える
+    CHECK(!run("....aaa....").lastMove(0));             // どの技のものか分からない飛び道具では、発生を出さない
+    CHECK(!run("xxxxx..GGGG...aaa..").lastMove(0));     // ガードさせられたら続きとはみなさない
+    CHECK(!run((std::string("xxxxx") + std::string(301, '.') + "aaa..").c_str()).lastMove(0));
+    CHECK(run("xxxxx.....").row(0)[1] == FrameKind::Busy);
+}
+
+TEST(perf_log_line) {
+    PerfLog p;
+    PerfInfo i;
+    i.clock = "2026-12-27 12:34:56"; i.scene = "X"; i.delay = 2; i.net.pingAvg = 40; i.net.pingMax = 55; i.net.rollbackAvg = 1.25; i.net.rollbackMax = 4;
+    double t = 0;
+    for (int f = 0; f < 720; ++f) { p.tick(true, t, f == 100 ? 0.002 : 0.0001, i); t += f % 100 == 50 ? 0.050 : 1 / 60.0; }
+    CHECK(p.take().empty());
+    t += 30;                     // 窓の切り替えなどの長い空きは数えない
+    p.tick(true, t, 0.0001, i);
+    p.tick(false, t + 1, 0, i);
+    const auto line = p.take();
+    CHECK(line == "2026-12-27 12:34:56," P4IM_VERSION ",X,12,58.9,7,50.0,0.10,2.00,40,55,1.2,4,2" || line == "2026-12-27 12:34:56," P4IM_VERSION ",X,12,58.9,7,50.0,0.10,2.00,40,55,1.3,4,2");
+    CHECK((splitList(line).size() == splitList(perfCsvHeader()).size()));
+    CHECK(p.take().empty());
+    const auto slow = p.takeSlow();
+    CHECK(slow.size() == 7 && p.takeSlow().empty());
+    for (auto& l : slow) CHECK((splitList(l).size() == splitList(perfSlowHeader()).size()));
+    // 遅れたコマの内訳: 前の tick の mod と表示、残りがゲーム
+    PerfLog q; double u = 0;
+    for (int f = 0; f < 700; ++f) {
+        const bool hit = f == 300;
+        q.tick(true, u, hit ? 0.100 : 0.001, i, hit ? StageClock::Item{"曲", 0.090} : StageClock::Item{"描画", 0.001});
+        q.presented(hit ? 0.005 : 0.010);
+        u += hit ? 0.120 : 1 / 60.0;
+    }
+    q.tick(false, u, 0, i);
+    const auto one = q.takeSlow();
+    CHECK(one.size() == 1);
+    if (one.size() == 1) CHECK(one[0] == "2026-12-27 12:34:56," P4IM_VERSION ",X,5.1,120.0,15.0,5.0,100.0," + std::string(tr("曲")) + ",90.0");
+    StageClock sc;
+    sc.start(); CHECK(!sc.longest().name);
+    for (int k = 0; k < 40; ++k) { const std::string n = "s" + std::to_string(k); static std::vector<std::string> keep(40); keep[k] = n; sc.mark(keep[k].c_str()); }  // 数が多すぎても壊れない
+    CHECK(sc.longest().name && sc.longest().sec >= 0);
+    sc.split("s0", "x", 1);                       // 空きが無ければ何もしない
+    CHECK(std::string(sc.longest().name) != "x");
+    sc.start(); sc.mark("a"); sc.split("無い", "x", 1); sc.split("a", "x", 1e9);  // 元の時間より多くは分けない
+    CHECK(sc.longest().sec < 1);
+    for (int f = 0; f < 300; ++f) p.tick(true, t += 1 / 60.0, 0, PerfInfo{});  // 10 秒より短い対戦は残さない
+    p.tick(false, t, 0, PerfInfo{});
+    CHECK(p.take().empty());
 }
 
 TEST(frame_meter_minus_and_busy) {
@@ -1042,7 +1117,7 @@ step = 100
     CHECK(c.frameMeter().invulnRow(1).back() == kInvThrow && c.frameMeter().invulnRow(0).back() == 0);
     push = find(1, BoxKind::Push); CHECK(push && push->inv == kInvThrow);
     g.m.set<int32_t>(FakeGame::P2 + 0x7C, -5); g.m.set<int32_t>(FakeGame::P2 + 0x84, 1); run();
-    CHECK(c.frame().players[1].frame.invulnerable == (kInvAll | kInvThrow | kInvPoint));
+    CHECK(c.frame().players[1].frame.invulnerable == (kInvAll | kInvThrow));  // 全身無敵なら、受け止めの印は重ねない
     hurt = find(1, BoxKind::Hurt); CHECK(hurt && (hurt->inv & kInvAll));
     g.m.set<int32_t>(FakeGame::P2 + 0x7C, 0); g.m.set<uint32_t>(FakeGame::P2 + 0x70, 0x80000); g.m.set<int32_t>(FakeGame::P2 + 0x80, 0); g.m.set<int32_t>(FakeGame::P2 + 0x84, 0); run();
     CHECK(c.frame().players[1].frame.invulnerable == kInvAll);
@@ -1352,6 +1427,22 @@ TEST(objects_follow_links_and_active_flags) {
     g.m.set<uint32_t>(E + 0x3A8, 0xA00); CHECK(hurts(one()) == 1 && one().inv == kInvAll && hits(one()) == 1);
     g.m.set<uint32_t>(E + 0x3A0, 2); CHECK(r.read(g.m, true).entities.empty());
     g.m.set<int32_t>(E + 0x19C, 0); g.m.set<uint32_t>(E + 0x3A8, 0x200); g.m.set<uint32_t>(E + 0x3A0, 0);
+    // 一部の攻撃だけの無敵（鳴上の 2B の頭属性など）。0xB94: 2 = 効いている、0x40 投げ・0x80 打撃・0x100 飛び道具
+    auto inv = [&](uint32_t flags, int type, int attr) {
+        for (uint64_t at : {E, uint64_t(FakeGame::P1)}) { g.m.set<uint32_t>(at + 0xB94, flags); g.m.set<int32_t>(at + 0xB98, type); g.m.set<int32_t>(at + 0xBB4, attr); }
+        const auto f = r.read(g.m, true);
+        CHECK(f.players[0].frame.invulnerable == one().inv);  // 本人もペルソナも同じ決まり
+        return static_cast<int>(one().inv);
+    };
+    CHECK(inv(0x1BBFC1, 0, 0) == 0 && inv(0x1BBFC1, 0, 1) == 0);
+    CHECK((inv(0x1BBFC3, 0, 1) == kInvHead && inv(0x1BBFC3, 0, 2) == kInvFoot && inv(0x1BBFC3, 0, 3) == kInvChest));
+    CHECK((inv(0x1BBFC3, 0, 0) == kInvAll && inv(0x1BBF83, 0, 0) == (kInvAll | kInvNotThrow)));
+    CHECK(inv(0x0BBFC3, 0, 0) == kInvThrow);  // 投げだけに無敵
+    CHECK((inv(0x1BBF43, 0, 0) == kInvShot && inv(0x1BBFC3, 1, 0) == kInvPoint && inv(0x1BBFC3, 1, 1) == kInvPoint));
+    g.m.set<uint32_t>(FakeGame::P1 + 0x19C, 0x80000000); CHECK(inv(0x1BBFC1, 0, 0) == 0); g.m.set<uint32_t>(FakeGame::P1 + 0x19C, 0);
+    g.m.set<int32_t>(FakeGame::P1 + 0xB90, 3); CHECK(r.read(g.m, true).players[0].frame.invulnerable == kInvAll); g.m.set<int32_t>(FakeGame::P1 + 0xB90, 0);
+    g.m.set<int32_t>(FakeGame::P1 + 0xBA0, 1); CHECK(r.read(g.m, true).players[0].frame.invulnerable == kInvPoint); g.m.set<int32_t>(FakeGame::P1 + 0xBA0, 0);
+    CHECK(invLabel(kInvHead) == "頭" && invLabel(kInvFoot) == "足" && invLabel(kInvChest) == "牽制" && invLabel(kInvShot) == "飛" && invLabel(kInvAll | kInvNotThrow) != "" && invLabel(kInvAll) == "" && invLabel(kInvPoint) == "" && invLabel(kInvAll | kInvNotThrow | kInvThrow) == "");
     // ほかが判定を借りているなら、借りているほうの印で決める
     g.m.set<uint64_t>(FakeGame::P1 + 0x2E8, E); CHECK(hits(one()) == 1 && !one().boxes.back().spent);
     g.m.set<int32_t>(FakeGame::P1 + 0x5F8, 1); CHECK(one().boxes.back().spent);

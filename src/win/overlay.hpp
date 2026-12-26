@@ -25,6 +25,8 @@ public:
     bool begin(int* outW, int* outH);
     void end();
 
+    double takeGlyphSec() { const double v = glyphSec_; glyphSec_ = 0; return v; }  // 前に聞いてから、新しい文字の用意にかかった時間（秒）
+
     void setAlpha(float a) { alpha_ = a; }  // これから描くもの全体の濃さ（0〜1）
     void fill(float l, float t, float r, float b, DWORD argb);
     void gradientV(float l, float t, float r, float b, DWORD top, DWORD bottom);
@@ -54,6 +56,7 @@ private:
     void releaseAll();
     void resetAtlas();
     bool reserve(int w, int h, Cell* out);                 // テクスチャの空きを取る
+    void copyFresh();
     void upload(const Cell& c, const std::vector<uint8_t>& alpha);
     Font& font(int px, bool bold);
     int advance(wchar_t ch, int px, bool bold);
@@ -69,6 +72,12 @@ private:
     IDirect3DDevice9* dev_ = nullptr;
     IDirect3DStateBlock9* sb_ = nullptr;
     IDirect3DTexture9* tex_ = nullptr;
+    // 新しい文字は、まず控え（sys_ のうち 1 枚）の同じ場所に書き、描く前にその四角だけ tex_ へ写す。
+    // 使用中の tex_ に直接書くと、GPU の作業が終わるまで待たされる。控えも写し終わるまでは使用中なので、順番に使う
+    static constexpr int kStaging = 4;
+    IDirect3DTexture9* sys_[kStaging] = {};
+    int cur_ = 0;
+    std::vector<RECT> fresh_;  // sys_[cur_] に書いて、まだ写していない所
     IDirect3DSurface9* savedRT_ = nullptr;
     float ox_ = 0, oy_ = 0;  // ゲームの絵の左上
     Image img_[kImages];
@@ -85,6 +94,7 @@ private:
     std::unordered_map<uint64_t, int> advances_;
     Lang lang_ = Lang::Ja;
     bool inFrame_ = false;
+    double glyphSec_ = 0;
 };
 
 }  // namespace p4im::win

@@ -1,4 +1,4 @@
-﻿P4U2 Improvement Mod  v22
+﻿P4U2 Improvement Mod  v23
 Para la versión de Steam de Persona 4 Arena Ultimax (no oficial)
 
 == Lee esto primero ==
@@ -44,6 +44,7 @@ Estas teclas no llegan al juego (por defecto el juego también usa TAB como STAR
 - Acciones del muñeco: golpes al levantarse, tras bloquear y tras recibir un golpe, incluidos los Burst
 - Hitboxes: en TAB > "Hitboxes", pulsa Enter para mostrar u ocultar por separado hurtboxes, cajas de ataque, cajas de
   colisión, alcance de agarre, la cruz en los pies y cada lado (1P, 2P). También puedes cambiar el borde y la opacidad.
+  Las hurtboxes azules son invencibles solo a algunos ataques, con la marca Cabeza, Pie, Pecho o Proy.
 - Practicar retardo: en TAB > "Practicar retardo", tus controles en Entrenamiento se retrasan de 1 a 6 fotogramas (en línea
   son 3 por defecto). Solo funciona en Entrenamiento.
 - Herramientas: pausa y avance de frame, estados guardados (4), guardar y editar grabaciones del muñeco, retroceder una
@@ -132,6 +133,8 @@ No es seguro que funcione cualquier combinación. Si la tuya no funciona, quita 
 
 == Problemas ==
 - p4u2im.log, en la carpeta del juego, dice qué pasó.
+- Si el juego va a tirones, p4u2im_perf.csv y p4u2im_slow.csv muestran si la causa es la conexión, el juego o el mod
+  (se escriben tras cada combate, sin nombres, nunca se envían).
 - El antivirus puede poner d3d9.dll en cuarentena (es una DLL sin firma que se engancha al juego). Si el mod deja de
   funcionar de repente, mira la cuarentena. Restáuralo solo si confías en el origen del archivo.
 - Si los ajustes quedan mal, borra p4u2im.ini. Se crea de nuevo en el siguiente inicio.

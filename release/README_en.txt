@@ -1,4 +1,4 @@
-﻿P4U2 Improvement Mod  v22
+﻿P4U2 Improvement Mod  v23
 For the Steam version of Persona 4 Arena Ultimax (unofficial)
 
 == Read this first ==
@@ -44,6 +44,7 @@ These keys are not passed to the game (by default the game also uses TAB as STAR
 - Dummy actions: moves on wake-up, after blocking and after being hit, including Bursts
 - Hitbox display: press Enter on TAB > "Hitboxes" to show or hide hurtboxes, attack boxes, push boxes, throw range and the
   cross at the feet one by one, and 1P or 2P separately. You can also change the outline width and fill opacity.
+  Blue hurtboxes are invincible to some attacks only, with a label: Head, Foot, Chest or Proj.
 - Practice delay: TAB > "Practice delay" delays your own inputs by 1 to 6 frames in Training Mode, so you can get used to
   online play (the online default is 3). It works only in Training Mode.
 - Tools: pause and frame step, save states (4), saving and editing dummy recordings, rewinding a replay and taking
@@ -125,6 +126,8 @@ Not every combination is certain to work. If yours doesn't, uninstall this mod.
 
 == Troubleshooting ==
 - p4u2im.log in the game folder says what happened.
+- If the game feels choppy, p4u2im_perf.csv and p4u2im_slow.csv show whether the connection, the game or the mod is the
+  cause (written after each match, no names, never sent).
 - Antivirus software may quarantine d3d9.dll (it is an unsigned DLL that hooks into the game). If the mod suddenly stops
   working, check the quarantine list. Only restore the file if you trust where you got it.
 - If the settings get broken, delete p4u2im.ini. It is created again at the next start.

@@ -3,6 +3,7 @@
 #include <windows.h>
 
 #include <cstdint>
+#include <cwchar>
 #include <string>
 
 namespace p4im::win {
@@ -17,6 +18,14 @@ BOOL CALLBACK findWindow(HWND h, LPARAM out) {
     *reinterpret_cast<HWND*>(out) = h;
     return FALSE;
 }
+
+constexpr wchar_t kWaitVar[] = L"P4IM_RESTART_PID";  // 次のゲームに、閉じるのを待つ相手の番号を渡す
+
+std::wstring imagePath(HANDLE process) {
+    wchar_t buf[1024];
+    DWORD n = 1024;
+    return QueryFullProcessImageNameW(process, 0, buf, &n) ? std::wstring(buf, n) : std::wstring();
+}
 }  // namespace
 
 bool isKnownGame() {
@@ -28,19 +37,39 @@ bool isKnownGame() {
 bool restartGame() {
     HWND game = nullptr;
     EnumWindows(&findWindow, reinterpret_cast<LPARAM>(&game));
-    wchar_t exe[MAX_PATH], sys[MAX_PATH];
-    if (!game || !GetModuleFileNameW(nullptr, exe, MAX_PATH) || !GetSystemDirectoryW(sys, MAX_PATH)) return false;
-    std::wstring dir(exe);
-    dir.erase(dir.find_last_of(L"\\/"));
-    if (GetFileAttributesW((dir + L"\\P4U2_Reboot.bat").c_str()) == INVALID_FILE_ATTRIBUTES) return false;
-    std::wstring cmd = std::wstring(L"\"") + sys + L"\\cmd.exe\" /c P4U2_Reboot.bat";
+    const std::wstring exe = imagePath(GetCurrentProcess());
+    if (!game || exe.empty()) return false;
+    const std::wstring dir = exe.substr(0, exe.find_last_of(L"\\/"));
+    std::wstring cmd = L"\"" + exe + L"\"";
     STARTUPINFOW si{};
     si.cb = sizeof si;
     PROCESS_INFORMATION pi{};
-    if (!CreateProcessW(nullptr, cmd.data(), nullptr, nullptr, FALSE, CREATE_NO_WINDOW, nullptr, dir.c_str(), &si, &pi)) return false;
+    SetEnvironmentVariableW(kWaitVar, std::to_wstring(GetCurrentProcessId()).c_str());
+    const BOOL made = CreateProcessW(exe.c_str(), cmd.data(), nullptr, nullptr, FALSE, 0, nullptr, dir.c_str(), &si, &pi);
+    const DWORD err = GetLastError();
+    SetEnvironmentVariableW(kWaitVar, nullptr);
+    if (!made) { SetLastError(err); return false; }
+    const bool closing = PostMessageW(game, WM_CLOSE, 0, 0) != 0;
+    if (!closing) TerminateProcess(pi.hProcess, 0);  // 今のゲームを閉じられないので、いま作った方をやめる
     CloseHandle(pi.hThread);
     CloseHandle(pi.hProcess);
-    return PostMessageW(game, WM_CLOSE, 0, 0) != 0;
+    return closing;
+}
+
+bool waitForOldGame() {
+    wchar_t v[16];
+    const DWORD n = GetEnvironmentVariableW(kWaitVar, v, 16);
+    if (!n) return false;
+    SetEnvironmentVariableW(kWaitVar, nullptr);
+    const DWORD pid = n < 16 ? wcstoul(v, nullptr, 10) : 0;
+    HANDLE old = pid ? OpenProcess(SYNCHRONIZE | PROCESS_QUERY_LIMITED_INFORMATION, FALSE, pid) : nullptr;
+    if (!old) return true;  // もう閉じている
+    // 番号が別のプログラムに使い回されていたら待たない
+    const bool same = _wcsicmp(imagePath(old).c_str(), imagePath(GetCurrentProcess()).c_str()) == 0;
+    const DWORD r = same ? WaitForSingleObject(old, 60000) : WAIT_OBJECT_0;
+    CloseHandle(old);
+    if (r == WAIT_TIMEOUT) TerminateProcess(GetCurrentProcess(), 0);  // 前のゲームが閉じない。2 つ同時には動かさない
+    return true;
 }
 
 }  // namespace p4im::win

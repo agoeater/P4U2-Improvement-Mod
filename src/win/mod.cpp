@@ -105,6 +105,9 @@ struct Mod::Impl {
     std::map<int, std::string> keyNames;
     std::vector<int> ownKeys;   // mod の機能に使うキー（VK_*。位置合わせのキーは除く）
     Jukebox jukebox;
+    PerfLog perf;
+    PerfInfo perfInfo;
+    double perfAt = 0, perfEnd = 0;
     MusicPicker picker;         // 曲を選ぶ画面（開いている間、mod のキーとパッドは止める）
     std::string colorText;      // p4u2im_colors.ini の中身
     double colorAt = 0;         // 色を最後に変えたとき
@@ -322,7 +325,9 @@ struct Mod::Impl {
     }
 
     void afterTick() {
+        ctl->stages().mark(N_("判定とトレーニング"));
         tickUpdate();
+        ctl->stages().mark(N_("アップデートの確認"));
         SYSTEMTIME t;
         GetLocalTime(&t);
         char stamp[32];
@@ -348,8 +353,11 @@ struct Mod::Impl {
         }
         saveChanges(ctl->takeToolIni());
         saveMatches();
+        ctl->stages().mark(N_("操作の反映"));
         saveFlow();
+        ctl->stages().mark(N_("記録の保存"));
         tickBgm();
+        ctl->stages().mark(N_("曲"));
         if (const int st = !ctl->share().connected() ? 0 : 1; st != shareLogged) {
             shareLogged = st;
             if (st) Log::line(tr("共有: 相手も同じ mod です"));
@@ -394,7 +402,8 @@ struct Mod::Impl {
         if (ctl->consumeRestart()) {
             flushDummy();
             flushColors();
-            Log::line(restartGame() ? tr("メニューからゲームを再起動します") : tr("ゲームを再起動できませんでした"));
+            Log::line(tr("メニューからゲームを再起動します"));  // 途中で止められても残るように、先に書く
+            if (!restartGame()) Log::line(trf("ゲームを再起動できませんでした（{0}）", GetLastError()));
         }
         // ダミーの設定は、変える手が止まるかメニューを閉じたら保存する
         auto vals = ctl->takeDummyIni();
@@ -479,6 +488,27 @@ struct Mod::Impl {
         if (!f) { Log::line(tr("p4u2im_rank.csv に書き込めません")); return; }
         if (fresh) f << "\xEF\xBB\xBF" << matchCsvHeader() << "\r\n";
         for (auto& m : ms) f << matchCsvLine(m) << "\r\n";
+    }
+
+    // カクつきの記録（p4u2im_perf.csv）。フレームの頭から mod の処理が終わるまでの時間を渡す
+    void tickPerf(double from) {
+        if (!ctl->settings().online.perfLog) return;
+        const bool on = ctl->fighting();
+        perf.tick(on, from, now() - from, on && from >= perfAt ? (perfAt = from + 1, perfInfo = ctl->perfInfo()) : perfInfo, ctl->stages().longest());
+        perfEnd = now();
+        appendCsv(L"\\p4u2im_slow.csv", perfSlowHeader(), perf.takeSlow());
+        if (const auto line = perf.take(); !line.empty()) appendCsv(L"\\p4u2im_perf.csv", perfCsvHeader(), {line});
+    }
+
+    void appendCsv(const wchar_t* name, const std::string& header, const std::vector<std::string>& lines) const {
+        if (lines.empty()) return;
+        const std::filesystem::path path(dir + name);
+        std::error_code ec;
+        const bool fresh = !std::filesystem::exists(path, ec);
+        std::ofstream f(path, std::ios::binary | std::ios::app);
+        if (!f) return;
+        if (fresh) f << "\xEF\xBB\xBF" << header << "\r\n";
+        for (auto& l : lines) f << l << "\r\n";
     }
 
     // 計測用の記録（p4u2im_flow.txt）に足す。[online] flow_log = true のときだけ行が来る
@@ -704,6 +734,8 @@ void Mod::onPresent(IDirect3DDevice9* dev) {
         return;
     }
 
+    const double began = d.now();
+    d.ctl->stages().start();
     const auto fired = d.keys.poll();
     // メニューの左右は、押し続けたら連続で動かす（1 ずつ変える値のため。パッドと同じ間隔）
     const bool left = d.keys.held(kArrowBase + 2), right = d.keys.held(kArrowBase + 3);
@@ -759,20 +791,35 @@ void Mod::onPresent(IDirect3DDevice9* dev) {
     d.ctl->holdStep(!d.picker.open() && d.keys.held(static_cast<int>(Action::StepFrame)));
     d.pollPad();
 
+    d.ctl->stages().mark(N_("キーとパッド"));
     d.overlay.setLang(lang());
     int w = 0, h = 0;
-    if (!d.overlay.begin(&w, &h)) {
+    const bool canDraw = d.overlay.begin(&w, &h);
+    d.ctl->stages().mark(N_("描画の準備"));
+    if (!canDraw) {
         // 描けないフレームでも記録は続ける（画面の大きさは前の値で十分）
         d.ctl->setTrainHook(d.trainHook.hooked(), d.trainHook.asked());
         d.ctl->tick(d.mem, d.now(), 1920, 1080, &d.writer);
         d.afterTick();
+        d.tickPerf(began);
         return;
     }
     d.ctl->setTrainHook(d.trainHook.hooked(), d.trainHook.asked());
     d.ctl->tick(d.mem, d.now(), w, h, &d.writer);
     d.afterTick();
+    d.ctl->stages().mark(N_("操作の反映"));
     d.draw(w, h);
+    d.ctl->stages().mark(N_("描画"));
+    d.ctl->stages().split(N_("描画"), N_("文字の用意"), d.overlay.takeGlyphSec());
     d.overlay.end();
+    d.ctl->stages().mark(N_("描画の送り出し"));
+    d.tickPerf(began);
+}
+
+void Mod::onPresented() {
+    auto& d = *d_;
+    if (d.perfEnd > 0) d.perf.presented(d.now() - d.perfEnd);
+    d.perfEnd = 0;
 }
 
 }  // namespace p4im::win

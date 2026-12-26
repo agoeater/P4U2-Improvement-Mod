@@ -23,6 +23,7 @@ add_library(p4im_core STATIC
   src/core/sigscan.cpp
   src/core/mode_gate.cpp
   src/core/net_meter.cpp
+  src/core/perf_log.cpp
   src/core/online.cpp
   src/core/flow_log.cpp
   src/core/share.cpp

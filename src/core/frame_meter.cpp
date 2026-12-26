@@ -9,21 +9,38 @@ FrameMeter::FrameMeter(size_t capacity) : cap_(capacity < 10 ? 10 : capacity) {}
 void FrameMeter::clear() {
     frame_ = 0;
     for (int p = 0; p < 2; ++p) {
-        rows_[p].clear(); inv_[p].clear(); seg_[p] = Seg{}; last_[p].reset(); freeAt_[p].reset(); guardEnd_[p].reset(); hp_[p].reset();
+        rows_[p].clear(); inv_[p].clear(); seg_[p] = Seg{}; late_[p] = Late{}; last_[p].reset(); freeAt_[p].reset(); guardEnd_[p].reset(); hp_[p].reset();
         stunned_[p] = guarding_[p] = hitting_[p] = dashing_[p] = false;
     }
     advantage_.reset();
     interaction_ = false;
 }
 
-// frame_ はまだ今のフレームを足す前の値。行の i 番目はフレーム (frame_ - size + i)。
-void FrameMeter::relabel(int p, uint64_t from, FrameKind kind) {
+// frame_ はまだ今のフレームを足す前の値。行の i 番目はフレーム (frame_ - size + i)。[from, to) の was を kind に直す
+void FrameMeter::relabel(int p, uint64_t from, uint64_t to, FrameKind was, FrameKind kind) {
     auto& row = rows_[p];
     const uint64_t firstFrame = frame_ - row.size();
-    for (uint64_t f = std::max(from, firstFrame); f < frame_; ++f) {
+    for (uint64_t f = std::max(from, firstFrame); f < std::min(to, frame_); ++f) {
         auto& k = row[static_cast<size_t>(f - firstFrame)];
-        if (k == FrameKind::Startup) k = kind;
+        if (k == was) k = kind;
     }
+}
+
+// 本人の技が終わったあと（動ける・移動中など）に出ている、ペルソナや飛び道具の攻撃。扱ったら true
+bool FrameMeter::pushLate(int p, const PlayerFrame& f) {
+    constexpr uint64_t kMaxGap = 300;  // これより前の技の続きとは考えない（置いておく飛び道具など）
+    Late& l = late_[p];
+    if (!f.hitboxActive || f.bodyActive) return false;
+    if (!l.on || frame_ - l.end > kMaxGap) return true;  // どの技のものか分からない。発生などは出さない
+    if (!l.seg.sawActive) {
+        l.seg.sawActive = true;
+        l.seg.startup = static_cast<int>(frame_ - l.seg.start) + 1;
+        l.seg.recovery = 0;
+        relabel(p, l.seg.start, l.end, FrameKind::Busy, FrameKind::Startup);
+    }
+    ++l.seg.active;
+    last_[p] = MoveSummary{l.seg.startup, l.seg.active, l.seg.recovery};
+    return true;
 }
 
 void FrameMeter::step(int p, const PlayerFrame& f) {
@@ -33,13 +50,21 @@ void FrameMeter::step(int p, const PlayerFrame& f) {
         if (s.open && !s.stun && s.sawActive) {  // 技の途中で潰された
             last_[p] = MoveSummary{s.startup, s.active, 0};
         } else if (s.open && !s.stun) {
-            relabel(p, s.start, FrameKind::Busy);
+            relabel(p, s.start, frame_, FrameKind::Startup, FrameKind::Busy);
         }
         if (!s.open || !s.stun) { s = Seg{}; s.open = true; s.stun = true; s.start = frame_; }
+        late_[p].on = false;
         kind = f.hitstun ? FrameKind::Hitstun : FrameKind::Blockstun;
-    } else if (!f.actionable || f.hitboxActive) {
-        if (!s.open || s.stun) { s = Seg{}; s.open = true; s.start = frame_; }
-        if (f.hitboxActive) {
+    } else if (!f.actionable || (f.hitboxActive && (f.bodyActive || (s.open && !s.stun && !s.common)))) {
+        // 移動などの途中で技を出したら、そこから数え直す
+        if (!s.open || s.stun || (s.common && !f.common)) {
+            if (s.open && !s.stun) relabel(p, s.start, frame_, FrameKind::Startup, FrameKind::Busy);
+            s = Seg{}; s.open = true; s.start = frame_; s.common = f.common;
+        }
+        if (!s.common) late_[p].on = false;
+        if (s.common && pushLate(p, f)) {
+            kind = FrameKind::Active;
+        } else if (f.hitboxActive) {
             if (!s.sawActive) { s.startup = static_cast<int>(frame_ - s.start) + 1; s.sawActive = true; }
             ++s.active;
             s.recovery = 0;
@@ -53,10 +78,11 @@ void FrameMeter::step(int p, const PlayerFrame& f) {
     } else {
         if (s.open && !s.stun) {
             if (s.sawActive) last_[p] = MoveSummary{s.startup, s.active, s.recovery};
-            else relabel(p, s.start, FrameKind::Busy);
+            else relabel(p, s.start, frame_, FrameKind::Startup, FrameKind::Busy);
+            if (!s.common) late_[p] = Late{true, s, frame_};
         }
         s = Seg{};
-        kind = FrameKind::Idle;
+        kind = pushLate(p, f) ? FrameKind::Active : FrameKind::Idle;
     }
     rows_[p].push_back(kind);
     inv_[p].push_back(f.invulnerable);

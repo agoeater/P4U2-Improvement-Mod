@@ -66,6 +66,8 @@ Settings Settings::fromIni(const Ini& ini, std::vector<std::string>* w) {
     s.colors.pointEdge = colorFrom(ini, "point_edge", s.colors.pointEdge);
     s.colors.push = colorFrom(ini, "push_fill", s.colors.push);
     s.colors.pushEdge = colorFrom(ini, "push_edge", s.colors.pushEdge);
+    s.colors.part = colorFrom(ini, "part_fill", s.colors.part);
+    s.colors.partEdge = colorFrom(ini, "part_edge", s.colors.partEdge);
     s.colors.pushInv = colorFrom(ini, "push_invuln_edge", s.colors.pushInv);
     s.colors.throwFill = colorFrom(ini, "throw_fill", s.colors.throwFill);
     s.colors.throwEdge = colorFrom(ini, "throw_edge", s.colors.throwEdge);
@@ -100,6 +102,7 @@ void Controller::tick(const IMemory& mem, double now, double sw, double sh, IMem
     frame_ = reader_.read(mem, false);
     online_.tick(mem, now, net_, s_.netHz);
     flow_.tick(mem, now, online_.clock(), pressed_);
+    stages_.mark(N_("ゲームの値を読む"));
 
     GateInputs gi;
     gi.modeRaw = frame_.modeRaw;
@@ -122,11 +125,14 @@ void Controller::tick(const IMemory& mem, double now, double sw, double sh, IMem
         if (auto a = resolve(s_.tools.ownerSide, mem)) ownerSide_ = readAs<int32_t>(mem, *a).value_or(0) == 1 ? 1 : 0;
     tickTools(mem, writer);
     tickHud(mem, writer);
+    stages_.mark(N_("場面とツール"));
     tickShare(mem, now, writer);
     joins_.tick(mem, s_.online.session, s_.online.joinNotice && s_.tools.enabled && online_.playerMatch(), now);
     mods_.tick(mem, s_.online.session, s_.online.match, s_.online.roomMods && s_.tools.enabled && s_.online.configured(), now, roomNet_, share_.connected() ? online_.link().other : 0);
     joins_.mark([&](uint64_t id) { return mods_.has(id); });
+    stages_.mark(N_("共有と部屋"));
     tickColors(mem, writer);
+    stages_.mark(N_("自作カラー"));
     tickOnlineBgm(now);
     tickKeepBgm();
 

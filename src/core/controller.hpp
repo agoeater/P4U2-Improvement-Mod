@@ -27,6 +27,7 @@
 #include "music_files.hpp"
 #include "net_delay.hpp"
 #include "net_meter.hpp"
+#include "perf_log.hpp"
 #include "online.hpp"
 #include "palette_file.hpp"
 #include "recording.hpp"
@@ -239,6 +240,9 @@ public:
     const DamageTracker& damage() const { return damage_; }
     const NetMeter& net() const { return net_; }
     const Settings& settings() const { return s_; }
+    bool fighting() const { return inMatch_ && (online_.battle() || perm_.overlay); }  // 対戦の画面にいる
+    PerfInfo perfInfo() const;
+    StageClock& stages() { return stages_; }  // 処理の区切り。1 フレームの始めに start() する
     bool cameraKnown() const { return frame_.camera.has_value(); }
 
     OnlineInfo& online() { return online_; }
@@ -251,6 +255,7 @@ public:
     std::string lastMessage() const { return message_; }
 
 private:
+    StageClock stages_;
     Settings s_;
     GameReader reader_;
     Gate gate_;

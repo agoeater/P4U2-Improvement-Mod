@@ -51,6 +51,7 @@ struct PlayerLayout {
     int64_t facingRightValue = 0;  // facing がこの値なら右向き
     FieldSpec actionable, hitstun, blockstun;
     FieldSpec stateName, attackReady;  // 今の動きの名前（文字列の場所）・技を出せる印（ダッシュ中の判断に使う）
+    FieldSpec armor, guardType, guardFlags, guardAttr;        // 一部の攻撃への無敵・受け止めの中身（readInv）
     std::vector<FieldSpec> invuln, invulnThrow, invulnPoint;  // どれか 1 つでも成り立てば、その種類の無敵
 };
 
@@ -170,6 +171,7 @@ private:
     void placeObject(const IMemory& mem, uint64_t base, CharSnapshot& s) const;
     void shapeBoxes(const IMemory& mem, uint64_t base, std::vector<Box>& boxes) const;
     enum class HitUse { Off, On, Spent };
+    uint8_t readInv(const IMemory& mem, uint64_t base) const;               // 無敵の種類（kInvAll など）
     HitUse hitUse(const IMemory& mem, uint64_t base, uint64_t foe) const;   // 攻撃判定が、相手に効いているか
     bool canBeHit(const IMemory& mem, uint64_t base) const;
     std::optional<ComboInfo> readCombo(const IMemory& mem, uint64_t base) const;

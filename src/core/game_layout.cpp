@@ -139,6 +139,10 @@ GameLayout GameLayout::fromIni(const Ini& ini, std::vector<std::string>* w) {
     P.invuln = fieldsFrom(ini, "players", "invuln", w);
     P.invulnThrow = fieldsFrom(ini, "players", "invuln_throw", w);
     P.invulnPoint = fieldsFrom(ini, "players", "invuln_point", w);
+    P.armor = fieldFrom(ini, "players", "armor", w);
+    P.guardType = fieldFrom(ini, "players", "guard_type", w);
+    P.guardFlags = fieldFrom(ini, "players", "guard_flags", w);
+    P.guardAttr = fieldFrom(ini, "players", "guard_attr", w);
 
     auto& U = L.push;
     {
@@ -353,6 +357,30 @@ std::optional<ComboInfo> GameReader::readCombo(const IMemory& mem, uint64_t base
     return i;
 }
 
+// 無敵の種類。キャラ本人にも、ペルソナなどのオブジェクトにも使う（投げ無敵の残り時間は本人だけなので、ここには入れない）
+uint8_t GameReader::readInv(const IMemory& mem, uint64_t base) const {
+    const auto& P = L_.players;
+    if (anyOf(P.invuln, mem, base)) return kInvAll;
+    if (P.armor.valid && P.armor.test(mem, base).value_or(false)) return kInvPoint;
+    if (!anyOf(P.invulnPoint, mem, base)) return 0;
+    const auto type = P.guardType.read(mem, base), flags = P.guardFlags.read(mem, base), attr = P.guardAttr.read(mem, base);
+    if (!type || !flags || !attr || *type != 0) return kInvPoint;  // 0 = すり抜ける、1 = 受け止める
+    switch (static_cast<int>(*attr)) {
+        case 0: break;
+        case 1: return kInvHead;
+        case 2: return kInvFoot;
+        case 3: return kInvChest;
+        default: return kInvPoint;
+    }
+    constexpr uint32_t kThrow = 0x40, kStrike = 0x80, kShot = 0x100;  // 効く相手
+    constexpr uint32_t kNotOnlyThrow = 0x100000;                      // 外れていれば、投げだけに無敵（足立の D メギドラなど）
+    const auto f = static_cast<uint32_t>(*flags);
+    if (!(f & kNotOnlyThrow)) return kInvThrow;
+    if (f & kStrike) return static_cast<uint8_t>(kInvAll | (f & kThrow ? 0 : kInvNotThrow));
+    if (f & kShot) return kInvShot;
+    return f & kThrow ? kInvThrow : 0;
+}
+
 PlayerState GameReader::readPlayer(const IMemory& mem, const AddrExpr& where, bool readBoxes) const {
     PlayerState ps;
     if (!where.valid) return ps;
@@ -371,16 +399,18 @@ PlayerState GameReader::readPlayer(const IMemory& mem, const AddrExpr& where, bo
     if (auto a = P.actionable.test(mem, *base)) { ps.frame.actionable = *a; ps.frameFlagsKnown = true; }
     if (auto h = P.hitstun.test(mem, *base)) ps.frame.hitstun = *h;
     if (auto b = P.blockstun.test(mem, *base)) ps.frame.blockstun = *b;
+    if (P.stateName.valid) {
+        static constexpr char kCommon[] = "CmnAct";
+        char name[sizeof kCommon - 1];
+        ps.frame.common = mem.read(*base + static_cast<uint64_t>(P.stateName.offset), name, sizeof name) && std::memcmp(name, kCommon, sizeof name) == 0;
+    }
     if (P.stateName.valid && P.attackReady.valid) {
         static constexpr char kDash[] = "CmnActFDash";  // CmnActFDashStop も
         char name[sizeof kDash - 1];
         ps.frame.dashing = mem.read(*base + static_cast<uint64_t>(P.stateName.offset), name, sizeof name) && std::memcmp(name, kDash, sizeof name) == 0;
         ps.frame.dashReady = ps.frame.dashing && P.attackReady.test(mem, *base).value_or(false);
     }
-    if (anyOf(P.invuln, mem, *base)) ps.frame.invulnerable |= kInvAll;
-    if (anyOf(P.invulnThrow, mem, *base)) ps.frame.invulnerable |= kInvThrow;
-    if (anyOf(P.invulnPoint, mem, *base)) ps.frame.invulnerable |= kInvPoint;
-    ps.snap.inv = ps.frame.invulnerable;
+    ps.snap.inv = ps.frame.invulnerable = readInv(mem, *base) | (anyOf(P.invulnThrow, mem, *base) ? kInvThrow : 0);
     ps.combo = readCombo(mem, *base);
     if (auto r = L_.combo.charRate.read(mem, *base); r && *r >= 1 && *r <= 200) ps.comboRate = static_cast<int>(*r);
     ps.awake = L_.combo.awake.test(mem, *base).value_or(false);
@@ -392,7 +422,7 @@ PlayerState GameReader::readPlayer(const IMemory& mem, const AddrExpr& where, bo
         for (auto& b : hit) b.spent = use == HitUse::Spent;
         shapeBoxes(mem, *base, hurt);
         shapeBoxes(mem, *base, hit);
-        ps.frame.hitboxActive = !hit.empty();
+        ps.frame.hitboxActive = ps.frame.bodyActive = !hit.empty();
         ps.snap.boxes = std::move(hurt);
         ps.snap.boxes.insert(ps.snap.boxes.end(), hit.begin(), hit.end());
         addPushBoxes(mem, ps);
@@ -460,6 +490,8 @@ GameFrame GameReader::read(const IMemory& mem, bool readBoxes) const {
                 if (!canBeHit(mem, e) && !lentHurt.count(e)) {
                     if (on(mem, L_.object.hitState, e)) s.inv = kInvAll;
                     else hurt.clear();
+                } else if (!hurt.empty()) {
+                    s.inv = readInv(mem, e);
                 }
                 shapeBoxes(mem, e, hurt);
                 shapeBoxes(mem, e, hit);

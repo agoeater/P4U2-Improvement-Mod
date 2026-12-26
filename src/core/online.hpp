@@ -45,6 +45,7 @@ struct OnlineConfig {
     AddrExpr ping;     // ゲームが 3 秒ごとに更新する ping とロールバック
     AddrExpr pending;  // 相手の入力がまだ届いていないフレームの一覧（ロールバックの量を毎フレーム数える）
     bool log = true;   // 試合ごとの記録を残すか（書くのは Windows 側）
+    bool perfLog = true;  // カクつきの記録（p4u2im_perf.csv）を残すか
     AddrExpr scene;    // 今の場面の番号（計測用の記録に使う）
     bool flow = false; // 計測用: 試合と試合の間の場面と時間を残すか（flow_log.hpp）
     enum class ShareMode { Off, Color, All };

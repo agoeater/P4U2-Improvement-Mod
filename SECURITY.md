@@ -100,6 +100,7 @@ Written, all in the game folder:
 | `p4u2im.log` | Log, started again each time the game starts |
 | `p4u2im_rank.csv` | Your online match history. It has the opponent's character, grade, color and PSR, but no name or ID |
 | `p4u2im_flow.txt` | Times between online matches, for measuring only. Off by default (`flow_log` under `[online]`) |
+| `p4u2im_perf.csv`, `p4u2im_slow.csv` | Written after each match, to find the cause of choppy play: date, mode, frame rate, slow frames, mod time, ping, rollback and input delay. No names or IDs, and never sent. On by default (`perf_log` under `[online]`) |
 | `p4u2im_palettes\` | Palettes you export |
 | `p4u2im_rec\` | Dummy recordings you save |
 | `p4u2im_replay\` | Copies of the replays the game saved |
@@ -160,7 +161,8 @@ window is in front. Keys are not logged. Code: `src/win/input.cpp`.
 - Loads the real `d3d9.dll`, plus `mfplat.dll` and `mfreadwrite.dll` for music and `winhttp.dll` for the update check, from the Windows system folder.
 - If `d3d9_chain.dll` exists in the game folder, it loads that instead of the Windows `d3d9.dll`. This is for DXVK or
   ReShade.
-- "Restart game" runs `P4U2_Reboot.bat`, which comes with the game. "Add music" shows the normal Windows
+- "Restart game" starts `P4U2.exe` again and closes the current game. The new one waits for the old one to end
+  (`src/win/restart.cpp`). "Add music" shows the normal Windows
   "open file" window. The release page button in "Update" opens this repository in your browser. It starts no other programs.
 
 ## Installer
@@ -176,10 +178,10 @@ If you'd rather not run it, copy `d3d9.dll` by hand.
 ## Checking it yourself
 
 - **The safest way is to build it from this source** (see [README.md](README.md#build-it-yourself)) and use your own `d3d9.dll`.
-- To check the release file: the `d3d9.dll` in the v22 release was compared with one built from this source using MSVC
-  19.44.35230. Only 16 of its 1,610,240 bytes differed: two compiler-made names that depend on the folder the source is in,
-  and the build time stored in the file. SHA-256 of the `d3d9.dll` in v22 (the same file is in the zip and on its own):
-  `0c92894f286a1c06f09508a62b3db12409fc47ae9197e7924bae87d24c3ef96d`
+- To check the release file: the `d3d9.dll` in the v23 release was compared with one built from this source using MSVC
+  19.44.35230. Only 16 of its 1,641,472 bytes differed: two compiler-made names that depend on the folder the source is in,
+  and the build time stored in the file. SHA-256 of the `d3d9.dll` in v23 (the same file is in the zip and on its own):
+  `77d6a80462ebdce110f9c9719df0e2b69e032a0e2097ea8bc3f89759400f7856`
 - To list every place that sends data, starts a program, loads a DLL or writes a file:
 
 ```sh
