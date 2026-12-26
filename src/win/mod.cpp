@@ -1,0 +1,604 @@
+#include "mod.hpp"
+
+#include <map>
+#include <windows.h>
+#include <shellapi.h>
+
+#include <algorithm>
+#include <cstdio>
+#include <filesystem>
+#include <fstream>
+#include <sstream>
+#include <thread>
+
+#include "../core/controller.hpp"
+#include "input.hpp"
+#include "jukebox.hpp"
+#include "log.hpp"
+#include "memory.hpp"
+#include "overlay.hpp"
+#include "pad.hpp"
+#include "restart.hpp"
+#include "ui.hpp"
+#include "../core/defaults.hpp"
+#include "../core/i18n.hpp"
+#include "../core/version.hpp"
+#include "preview_build.hpp"
+#include "steam_net.hpp"
+
+namespace p4im::win {
+
+namespace {
+constexpr int kReload = 1000;
+constexpr int kSkipBase = 2000;  // 対戦カードを飛ばすキー
+constexpr int kArrowBase = 2100;  // キャラ変更メニューの矢印キー
+constexpr int kMenuBase = 3000;  // + MenuKey
+
+std::string readFileUtf8(const std::wstring& path, bool* ok) {
+    std::ifstream f(std::filesystem::path(path), std::ios::binary);
+    *ok = static_cast<bool>(f);
+    std::ostringstream ss;
+    ss << f.rdbuf();
+    return ss.str();
+}
+
+// Windows の表示言語に合わせる（対応していない言語なら英語）
+Lang windowsLang() {
+    wchar_t name[LOCALE_NAME_MAX_LENGTH];
+    return LCIDToLocaleName(MAKELCID(GetUserDefaultUILanguage(), SORT_DEFAULT), name, LOCALE_NAME_MAX_LENGTH, 0) > 0 ? langFromLocale(narrow(name)) : Lang::En;
+}
+}  // namespace
+
+struct Mod::Impl {
+    std::wstring dir, iniPath;
+    std::string iniText;
+    bool enabled = true;
+    std::wstring chain;
+    std::unique_ptr<Controller> ctl;
+    ProcessMemory mem;
+    ProcessWriter writer;
+    Overlay overlay;
+    Hotkeys keys;
+    IDirect3DDevice9* device = nullptr;
+    LARGE_INTEGER freq{}, start{};
+    int warningCount = 0;
+    uint32_t padPrev = 0;
+    bool ignoreGamePad = false;  // XInput のパッドはゲーム側の入力にも出るので、二重に数えない
+    bool gamePadTried = false, threadLogged = false;
+    int padRepeat = 0;
+    int skippedLogged = 0;
+    std::string sceneMsg;
+    float uiScale = 1.0f;
+    UiTheme theme;
+    UiAnim anim;
+    SteamNet steam;
+    int shareLogged = 0;
+    PreviewData preview;        // メニューの絵（初めて開いたときに読む）
+    bool previewTried = false;
+    PreviewBuilder previewMaker;
+    bool blocked = false;       // ゲームの版が違うので、何もしない（はじめに知らせだけ出す）
+    int menuShown = 0;
+    std::vector<std::pair<std::string, std::string>> dummyVals;  // まだ保存していないダミーの設定
+    double dummyValsAt = 0;
+    double lastDraw = 0;
+    std::map<int, std::string> keyNames;
+    std::vector<int> ownKeys;   // mod の機能に使うキー（VK_*。位置合わせのキーは除く）
+    Jukebox jukebox;
+    std::string colorText;      // p4u2im_colors.ini の中身
+    double colorAt = 0;         // 色を最後に変えたとき
+    bool colorPending = false;
+
+    double now() {
+        LARGE_INTEGER t;
+        QueryPerformanceCounter(&t);
+        return static_cast<double>(t.QuadPart - start.QuadPart) / static_cast<double>(freq.QuadPart);
+    }
+
+    void build() {
+        bool ok = false;
+        iniText = readFileUtf8(iniPath, &ok);
+        const Ini own = Ini::parse(iniText);
+        Ini ini = defaultIni();
+        ini.overlay(own);
+        setLang(langFromCode(lower(ini.get("general", "language", "auto"))).value_or(windowsLang()));
+        if (!ok) {  // 初めて: 説明つきの設定ファイルを作る
+            iniText = iniTemplate();
+            std::ofstream f(std::filesystem::path(iniPath), std::ios::binary | std::ios::trunc);
+            f << iniText;
+            Log::line(f ? tr("設定ファイル p4u2im.ini を作りました") : tr("p4u2im.ini に書き込めません"));
+        }
+        enabled = ini.getBool("general", "enabled", true);
+        chain = widen(ini.get("general", "chain_d3d9"));
+        uiScale = static_cast<float>(ini.getDouble("general", "ui_scale", 1.0));
+        theme = {};
+        const std::string accent = ini.get("general", "ui_accent");
+        if (accent.size() == 6 && accent.find_first_not_of("0123456789abcdefABCDEF") == std::string::npos)
+            theme.accent = 0xFF000000 | std::stoul(accent, nullptr, 16);
+        std::vector<std::string> warn;
+        auto layout = GameLayout::fromIni(ini, &warn);
+        auto settings = Settings::fromIni(ini, &warn);
+        warningCount = static_cast<int>(warn.size());
+        for (auto& w : warn) Log::line(trf("設定の警告: {0}", w));
+        blocked = !isKnownGame() && !ini.getBool("general", "any_version", false);  // any_version は、新しい版の場所を調べる人のためのもの
+        if (blocked) Log::line(tr("ゲームの版が想定と違うので、この mod は何もしません。新しい版の mod を待ってください"));
+        ctl = std::make_unique<Controller>(settings, layout);
+        ctl->setRecordDir(std::filesystem::path(dir) / L"p4u2im_rec");
+        bool hasColors = false;
+        colorText = readFileUtf8(dir + L"\\p4u2im_colors.ini", &hasColors);
+        if (!hasColors) colorText = "; " + std::string(tr("カラー編集で作った色。1 行が「キャラ番号.カラー番号.body（体）/ persona（ペルソナ）」の調整です")) + "\n[colors]\n[files]\n";
+        ctl->loadColors(colorText);
+        ctl->setShareTransport(&steam);
+        ctl->setPaletteSource([this](int c, int col, bool persona, PaletteColors& p) { return preview.palette(c, col, persona, p); });
+        if (enabled && !blocked && settings.color.configured()) {
+            std::vector<std::string> bad;
+            ctl->setPaletteDir(std::filesystem::path(dir) / L"p4u2im_palettes", &bad);
+            for (auto& b : bad) Log::line(trf("パレットを読めません: {0}", b));
+        }
+        ctl->music().setDir(std::filesystem::path(dir) / L"p4u2im_music");
+        ctl->music().refresh();
+        colorPending = false;
+        bool hasLog = false;
+        ctl->online().loadLog(readFileUtf8(dir + L"\\p4u2im_rank.csv", &hasLog));
+        skippedLogged = 0;
+        sceneMsg.clear();
+
+        keys.clear();
+        keyNames.clear();
+        ownKeys.clear();
+        struct { const char* key; const char* def; int id; } binds[] = {
+            {"panel", "F1", static_cast<int>(Action::TogglePanel)},
+            {"hitboxes", "F2", static_cast<int>(Action::ToggleHitboxes)},
+            {"frame_meter", "F3", static_cast<int>(Action::ToggleFrameMeter)},
+            {"net", "F4", static_cast<int>(Action::ToggleNet)},
+            {"damage", "F5", static_cast<int>(Action::ToggleDamage)},
+            {"calibrate", "", static_cast<int>(Action::CalibToggle)},
+            {"calibrate_save", "F9", static_cast<int>(Action::CalibSave)},
+            {"reload", "F10", kReload},
+            {"reset_damage", "DELETE", static_cast<int>(Action::ResetDamage)},
+            {"dummy_actions", "F11", static_cast<int>(Action::ToggleDummy)},
+            {"char_change", "HOME", static_cast<int>(Action::ToggleChar)},
+            {"tools", "TAB", static_cast<int>(Action::ToggleTools)},
+            {"save_state", "F6", static_cast<int>(Action::SaveState)},
+            {"load_state", "F7", static_cast<int>(Action::LoadState)},
+            {"pause", "F8", static_cast<int>(Action::TogglePause)},
+            {"step", "F9", static_cast<int>(Action::StepFrame)},
+            {"calib_left", "LEFT", static_cast<int>(Action::CalibLeft)},
+            {"calib_right", "RIGHT", static_cast<int>(Action::CalibRight)},
+            {"calib_up", "UP", static_cast<int>(Action::CalibUp)},
+            {"calib_down", "DOWN", static_cast<int>(Action::CalibDown)},
+            {"calib_bigger", "PAGEUP", static_cast<int>(Action::CalibScaleUp)},
+            {"calib_smaller", "PAGEDOWN", static_cast<int>(Action::CalibScaleDown)},
+            {"calib_flip_x", "HOME", static_cast<int>(Action::CalibFlipX)},
+            {"calib_flip_y", "END", static_cast<int>(Action::CalibFlipY)},
+        };
+        for (auto& b : binds) {
+            const std::string name = ini.get("keys", b.key, b.def);
+            int vk = vkFromName(name);
+            keyNames[b.id] = vk ? name : "";
+            if (vk && (b.id < static_cast<int>(Action::CalibToggle) || b.id > static_cast<int>(Action::CalibSave))) ownKeys.push_back(vk);
+            keys.bind(b.id, vk);
+        }
+        // 対戦カードを飛ばすキー（移動以外の文字・数字と、Enter・Space）
+        keys.bind(kSkipBase, VK_RETURN);
+        keys.bind(kSkipBase, VK_SPACE);
+        for (int vk = '0'; vk <= 'Z'; ++vk) {
+            if ((vk > '9' && vk < 'A') || vk == 'W' || vk == 'A' || vk == 'S' || vk == 'D') continue;  // 移動のキーは除く
+            keys.bind(kSkipBase, vk);
+        }
+        // 設定メニューのキー（メニューを開いているときだけ使う）
+        for (int n = 0; n <= 9; ++n) { keys.bind(kMenuBase + n, VK_NUMPAD0 + n); keys.bind(kMenuBase + n, '0' + n); }
+        for (int i = 0; i < 4; ++i) keys.bind(kMenuBase + static_cast<int>(MenuKey::BtnA) + i, 'A' + i);
+        keys.bind(kMenuBase + static_cast<int>(MenuKey::Dot), VK_DECIMAL);
+        keys.bind(kMenuBase + static_cast<int>(MenuKey::Enter), VK_RETURN);
+        keys.bind(kMenuBase + static_cast<int>(MenuKey::Backspace), VK_BACK);
+        // 矢印キーは位置合わせの操作と重なるので、メニューが開いている間だけ使う
+        keys.bind(kArrowBase + 0, VK_UP);
+        keys.bind(kArrowBase + 1, VK_DOWN);
+        keys.bind(kArrowBase + 2, VK_LEFT);
+        keys.bind(kArrowBase + 3, VK_RIGHT);
+        Log::line("P4U2 Improvement Mod v" P4IM_VERSION ": " + trf("設定を読み込みました（警告 {0} 件）", warningCount));
+    }
+
+    void menuKey(MenuKey k) {
+        if (ctl->toolsOpen()) ctl->onToolKey(k, mem, &writer);
+        else if (ctl->scene().menuOpen()) ctl->onCharKey(k, mem, &writer);
+        else ctl->onMenuKey(k);
+    }
+
+    // パッド: 対戦カードのスキップと、メニューの操作
+    void pollPad() {
+        uint32_t b = padButtons();
+        const uint32_t g = gamePadBits();
+        if (b) ignoreGamePad = true;
+        else if (!g) ignoreGamePad = false;
+        if (!ignoreGamePad) b = gameBitsToPad(g);
+        const uint32_t edge = b & ~padPrev;
+        constexpr uint32_t kDirs = 0x030F;    // 十字キー（上 1・下 2・左 4・右 8）と LB・RB
+        constexpr uint32_t kSkip = 0x3FFF0;   // 方向以外の全部のボタン
+        uint32_t act = edge;
+        if ((b & kDirs) && b == padPrev) {    // 押し続けたら連続で動かす
+            if (++padRepeat > 20 && padRepeat % 5 == 0) act |= b & kDirs;
+        } else {
+            padRepeat = 0;
+        }
+        padPrev = b;
+        if (edge & kSkip) ctl->setPressed(true);
+        const uint32_t bits = g | xinputToGameBits(padButtons());
+        const bool capture = ctl->capturing();
+        ctl->setKeyboard(keyboardGameBits());
+        ctl->onPad(bits, mem, &writer);
+        if (capture && !ctl->menuEditing()) {
+            // ツールの画面で入力を読み取っている（onPad が扱う）
+        } else if (ctl->menuEditing()) {  // 技の入力中は、方向とボタンをそのまま技として読む
+            ctl->onMenuPad(bits);
+        } else if (ctl->anyMenuOpen()) {
+            static constexpr struct { uint32_t bit; MenuKey key; } map[] = {
+                {1, MenuKey::Up}, {2, MenuKey::Down}, {4, MenuKey::Left}, {8, MenuKey::Right},
+                {0x0100, MenuKey::K7}, {0x0200, MenuKey::K9}, {0x1000, MenuKey::Enter}, {0x2000, MenuKey::Backspace}};
+            if (edge & 0x0020) ctl->switchMenu(mem);
+            else for (auto& m : map) if (act & m.bit) menuKey(m.key);
+        } else if ((edge & 0x0020) && (ctl->replayTaking() || (ctl->perm().overlay && ctl->gameFrozen()))) {  // ポーズ中の BACK
+            ctl->switchMenu(mem);
+        }
+    }
+
+    void afterTick() {
+        SYSTEMTIME t;
+        GetLocalTime(&t);
+        char stamp[32];
+        sprintf_s(stamp, "%04u-%02u-%02u %02u:%02u:%02u", t.wYear, t.wMonth, t.wDay, t.wHour, t.wMinute, t.wSecond);
+        ctl->online().setClock(stamp);  // 次の tick で付ける日時
+        setPadBlocked(ctl->anyMenuOpen() || ctl->replayTaking());  // リプレイの操作中は、再生の操作（早送りなど）が動かないようにする
+        // ツールはどこでも開けるので、mod のキーはゲームに渡さない（標準の設定では TAB が START と重なっている）
+        const bool own = ctl->settings().tools.enabled;
+        setReservedKeys(own ? ownKeys : std::vector<int>{});
+        const auto sink = ctl->replaySink();
+        setInputSink(sink ? reinterpret_cast<uint16_t*>(static_cast<uintptr_t>(*sink)) : nullptr);
+        saveChanges(ctl->takeToolIni());
+        saveMatches();
+        tickBgm();
+        if (const int st = !ctl->share().connected() ? 0 : ctl->share().peerLook() ? 2 : 1; st != shareLogged) {
+            shareLogged = st;
+            if (st) Log::line(st == 1 ? tr("共有: 相手も同じ mod です") : tr("共有: 相手のカラーを受け取りました"));
+        }
+        if (std::string made; previewMaker.tick(&made) && (made.empty() || !preview.load(std::move(made))))
+            Log::line(tr("メニューの絵を作れませんでした。絵なしで続けます"));
+        if (ctl->colorsChanged()) { ctl->colorsSaved(); colorPending = true; colorAt = now(); }
+        if (colorPending && (!ctl->toolsOpen() || now() - colorAt > 0.5)) flushColors();
+        if (ctl->consumeMusicFolder()) {
+            const std::wstring folder = dir + L"\\p4u2im_music";
+            CreateDirectoryW(folder.c_str(), nullptr);
+            ShellExecuteW(nullptr, L"open", folder.c_str(), nullptr, nullptr, SW_SHOWNORMAL);
+        }
+        if (ctl->consumeRestart()) {
+            flushDummy();
+            flushColors();
+            Log::line(restartGame() ? tr("メニューからゲームを再起動します") : tr("ゲームを再起動できませんでした"));
+        }
+        // ダミーの設定は、変える手が止まるかメニューを閉じたら保存する
+        auto vals = ctl->takeDummyIni();
+        if (!vals.empty()) { dummyVals = std::move(vals); dummyValsAt = now(); }
+        if (!ctl->menuOpen() || now() - dummyValsAt > 0.5) flushDummy();
+        if (ctl->scene().skipped() != skippedLogged) {
+            skippedLogged = ctl->scene().skipped();
+            Log::line(tr("対戦カードを飛ばしました"));
+        }
+        if (ctl->scene().message() != sceneMsg) {
+            sceneMsg = ctl->scene().message();
+            if (!sceneMsg.empty()) Log::line(trf("キャラ変更: {0}", sceneMsg));
+        }
+    }
+
+    // 曲の即変更。読み込みを頼み、終わったら鳴らす
+    void tickBgm() {
+        const bool allowed = ctl->bgmAllowed();
+        if (auto id = jukebox.busy() ? std::nullopt : ctl->takeBgm()) {
+            std::string err;
+            if (!(isMusicFile(*id) ? jukebox.startFile(*id, ctl->music().path(*id), &err) : jukebox.start(*id, &err))) { ctl->bgmResult(err); ctl->bgmFailed(); }
+        }
+        const auto r = jukebox.tick(allowed);
+        if (r == Jukebox::Result::Done) {
+            if (ctl->perm().trainingWrites && !isMusicFile(jukebox.id())) ctl->scene().setBgm(mem, writer, jukebox.id());  // 読み直したあとも同じ曲にする
+            ctl->bgmResult(tr("曲を変えました"));
+        } else if (r == Jukebox::Result::Failed && allowed) {
+            ctl->bgmResult(jukebox.problem().empty() ? tr("曲を変えられませんでした") : jukebox.problem());
+            ctl->bgmFailed();
+        }
+    }
+
+    void flushColors() {
+        if (!colorPending) return;
+        colorPending = false;
+        const std::string text = ctl->saveColors(colorText);
+        std::ofstream f(std::filesystem::path(dir + L"\\p4u2im_colors.ini"), std::ios::binary | std::ios::trunc);
+        if (!f) { Log::line(tr("p4u2im_colors.ini に書き込めません")); return; }
+        f << text;
+        colorText = text;
+    }
+
+    void flushDummy() {
+        if (dummyVals.empty()) return;
+        saveDummy(dummyVals);
+        dummyVals.clear();
+    }
+
+    void saveDummy(const std::vector<std::pair<std::string, std::string>>& vals) {
+        bool ok = false;
+        std::string text = readFileUtf8(iniPath, &ok);  // ゲーム中に手で書き換えた分を消さない
+        if (!ok) text = iniText;
+        for (auto& [k, v] : vals) text = Ini::setValue(text, "dummy", k, v);
+        std::ofstream f(std::filesystem::path(iniPath), std::ios::binary | std::ios::trunc);
+        if (!f) { Log::line(tr("p4u2im.ini に書き込めません")); return; }
+        f << text;
+        iniText = text;
+    }
+
+    void saveCalibration() {
+        std::string text = iniText;
+        for (auto& [k, v] : ctl->projectionIniValues()) text = Ini::setValue(text, "hitbox", k, v);
+        std::ofstream f(std::filesystem::path(iniPath), std::ios::binary | std::ios::trunc);
+        if (!f) { Log::line(tr("p4u2im.ini に書き込めません")); return; }
+        f << text;
+        iniText = text;
+        Log::line(tr("判定の位置合わせの値を保存しました"));
+    }
+
+    // オンラインの試合の記録（p4u2im_rank.csv）に足す
+    void saveMatches() {
+        const auto ms = ctl->online().takeMatches();
+        if (ms.empty()) return;
+        const std::filesystem::path path(dir + L"\\p4u2im_rank.csv");
+        std::error_code ec;
+        const bool fresh = !std::filesystem::exists(path, ec);
+        std::ofstream f(path, std::ios::binary | std::ios::app);
+        if (!f) { Log::line(tr("p4u2im_rank.csv に書き込めません")); return; }
+        if (fresh) f << "\xEF\xBB\xBF" << matchCsvHeader() << "\r\n";
+        for (auto& m : ms) f << matchCsvLine(m) << "\r\n";
+    }
+
+    // パネルの下に出すキーの案内。今のモードで使えるものだけ
+    std::vector<UiHint> panelHints() const {
+        const auto& v = ctl->view();
+        const auto& p = ctl->perm();
+        std::vector<UiHint> hs{{key(Action::TogglePanel), tr("閉じる")}};
+        const bool offline = p.category == ModeCategory::Training || p.category == ModeCategory::Replay ||
+                             p.category == ModeCategory::OfflineVersus || p.category == ModeCategory::OfflineOther;
+        if (!offline || ctl->online().connected()) {
+            const char* next = !ctl->online().battle() || !v.net ? tr("回線・戦績") : v.netGraph ? tr("グラフを隠す") : tr("回線・戦績を隠す");
+            hs.push_back({key(Action::ToggleNet), next, true, v.net});
+        }
+        if (p.overlay) {
+            hs.push_back({key(Action::ToggleHitboxes), tr("判定"), true, v.hitboxes});
+            hs.push_back({key(Action::ToggleFrameMeter), tr("フレーム"), true, v.frameMeter});
+            hs.push_back({key(Action::ToggleDamage), tr("ダメージ"), true, v.damage});
+        }
+        if (p.trainingWrites) {
+            if (ctl->dummyConfig().configured()) hs.push_back({key(Action::ToggleDummy), tr("ダミー"), true, ctl->dummyOn()});
+            hs.push_back({key(Action::ToggleChar), tr("キャラ変更")});
+            hs.push_back({key(Action::ToggleTools), tr("ツール")});
+        } else if (ctl->settings().tools.enabled) {
+            hs.push_back({key(Action::ToggleTools), tr("ツール")});
+        }
+        hs.erase(std::remove_if(hs.begin(), hs.end(), [](const UiHint& h) { return h.key.empty(); }), hs.end());
+        return hs;
+    }
+    // ツールの画面で変えた設定（すぐ保存する）
+    void saveChanges(const std::vector<IniChange>& ch) {
+        if (ch.empty()) return;
+        bool ok = false;
+        std::string text = readFileUtf8(iniPath, &ok);
+        if (!ok) text = iniText;
+        for (auto& c : ch) text = Ini::setValue(text, c.section, c.key, c.value);
+        std::ofstream f(std::filesystem::path(iniPath), std::ios::binary | std::ios::trunc);
+        if (!f) { Log::line(tr("p4u2im.ini に書き込めません")); return; }
+        f << text;
+        iniText = text;
+    }
+
+    std::string key(Action a) const {
+        auto it = keyNames.find(static_cast<int>(a));
+        return it != keyNames.end() ? it->second : "";
+    }
+
+    // ゲームの版が違うとき: 起動してからしばらく、使えないことだけを知らせる
+    void drawBlocked(int h) {
+        UiWindow win;
+        win.title = "P4U2 Improvement Mod";
+        UiRow n;
+        n.kind = UiRow::Kind::Text;
+        n.tone = UiRow::Tone::Warn;
+        n.label = tr("ゲームの版が想定と違うので、この mod は何もしません。新しい版の mod を待ってください");
+        win.rows.push_back(n);
+        const float s = uiScale * static_cast<float>(h) / 1080.f;
+        drawPanel(overlay, win, 10 * s, 10 * s, s, theme);
+    }
+
+    void draw(int w, int h) {
+        const float s = uiScale * static_cast<float>(h) / 1080.f;
+        const auto& perm = ctl->perm();
+        const auto& view = ctl->view();
+        const auto& col = ctl->settings().colors;
+        if (perm.overlay && view.hitboxes) {
+            for (auto& r : ctl->rects()) {
+                uint32_t in = col.hurt, edge = col.hurtEdge;
+                switch (r.kind) {
+                    case BoxKind::Hit: in = col.hit; edge = col.hitEdge; break;
+                    case BoxKind::Push: in = col.push; edge = r.inv & (kInvAll | kInvThrow) ? col.pushInv : col.pushEdge; break;
+                    case BoxKind::Throw: in = col.throwFill; edge = col.throwEdge; break;
+                    default:
+                        if (r.inv & kInvAll) { in = col.invuln; edge = col.invulnEdge; }
+                        else if (r.inv & kInvPoint) { in = col.point; edge = col.pointEdge; }
+                }
+                if (in >> 24) overlay.fill(r.left, r.top, r.right, r.bottom, in);
+                overlay.frame(r.left, r.top, r.right, r.bottom, edge);
+            }
+            for (auto& o : ctl->origins()) {
+                overlay.fill(o.first - 6 * s, o.second - 1, o.first + 6 * s, o.second + 1, col.origin);
+                overlay.fill(o.first - 1, o.second - 6 * s, o.first + 1, o.second + 6 * s, col.origin);
+            }
+        }
+        if (perm.overlay && view.frameMeter && ctl->frame().players[0].frameFlagsKnown) drawFrameMeter(overlay, ctl->frameMeter(), w, h, s);
+        if (ctl->onlineView()) {
+            if (ctl->online().battle()) { if (view.netGraph) drawNetGraph(overlay, ctl->net(), w, h, s); }
+            else if (ctl->online().loaded()) drawOnlineCard(overlay, ctl->online().card(), w, h, s, theme);
+        }
+        if (view.panel) {
+            auto win = ctl->panelWindow();
+            if (warningCount > 0) {
+                UiRow n;
+                n.kind = UiRow::Kind::Text;
+                n.tone = UiRow::Tone::Warn;
+                n.label = trf("設定の警告 {0} 件（p4u2im.log を見てください）", warningCount);
+                win.rows.push_back(n);
+            }
+            win.hints = panelHints();
+            drawPanel(overlay, win, 10 * s, 10 * s, s, theme);
+        }
+        const double t = now();
+        const float dt = static_cast<float>(std::clamp(t - lastDraw, 0.0, 0.1));
+        lastDraw = t;
+        const int open = ctl->scene().menuOpen() ? 1 : ctl->menuOpen() ? 2 : ctl->toolsOpen() ? 3 : 0;
+        if (open != menuShown) { anim.reset(); menuShown = open; }
+        if (!open) return;
+        auto win = open == 1 ? ctl->scene().menuWindow() : open == 2 ? ctl->menuWindow() : ctl->toolsWindow();
+        const bool pic = win.preview.chara >= 0;
+        if (pic && !previewTried) {
+            bool ok = false;
+            std::string bytes = readFileUtf8(dir + L"\\p4u2im_preview.dat", &ok);
+            previewTried = ok || ctl->perm().sound;  // 作るにはゲームの読み込みを使うので、オンラインの対戦中は始めない
+            if (!ok && previewTried) previewMaker.start(dir + L"\\p4u2im_preview.dat");
+            else if (ok && !preview.load(std::move(bytes))) Log::line(tr("p4u2im_preview.dat の中身がおかしいので、メニューに絵は出ません"));
+        }
+        if (pic && previewMaker.busy()) win.caption = tr("絵を準備しています（最初の 1 回だけ）…");
+        win.preview.stamp = ctl->colorStamp();
+        drawMenu(overlay, win, w, h, s, theme, anim, dt, &preview, [&](int c, int col, bool persona, PaletteColors& p) { ctl->tintPreview(c, col, persona, p); });
+    }
+};
+
+Mod& Mod::instance() {
+    static Mod m;
+    return m;
+}
+
+Mod::Mod() : d_(std::make_unique<Impl>()) {
+    QueryPerformanceFrequency(&d_->freq);
+    QueryPerformanceCounter(&d_->start);
+}
+
+// リプレイのファイルの自動保管。試合が終わったころに拾えるよう、ときどき見に行くだけ（ゲームの動きには関わらない）
+static void startReplayArchive(const std::wstring& gameDir) {
+    wchar_t app[MAX_PATH];
+    const DWORD n = GetEnvironmentVariableW(L"APPDATA", app, MAX_PATH);
+    if (n == 0 || n >= MAX_PATH) return;
+    const auto save = std::filesystem::path(app) / L"P4U2" / L"Save", dest = std::filesystem::path(gameDir) / L"p4u2im_replay";
+    std::thread([save, dest] {
+        SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_LOWEST);
+        for (;;) {
+            Sleep(20000);
+            try {
+                if (const int c = archiveReplays(save, dest)) Log::line(trf("リプレイのファイルを {0} 件残しました（p4u2im_replay）", c));
+            } catch (...) {}
+        }
+    }).detach();
+}
+
+void Mod::loadSettings(const std::wstring& gameDir) {
+    d_->dir = gameDir;
+    d_->iniPath = gameDir + L"\\p4u2im.ini";
+    d_->build();
+    if (d_->blocked) return;
+    Log::line(installPadHook() ? tr("パッドの読み取りに割り込みました") : tr("パッドの読み取りに割り込めません（キャラ変更はテンキーで操作してください）"));
+    if (d_->enabled && d_->ctl->settings().replay.archive) startReplayArchive(gameDir);
+}
+
+std::wstring Mod::chainD3d9() const { return d_->chain; }
+
+void Mod::onDeviceCreated(IDirect3DDevice9* dev) {
+    d_->device = dev;
+    d_->overlay.setDevice(dev);
+}
+
+void Mod::adjustPresent(D3DPRESENT_PARAMETERS* pp) const {
+    if (!pp || !d_->enabled || d_->blocked || !d_->ctl) return;
+    const int v = d_->ctl->settings().graphics.vsync;
+    if (v < 0) return;
+    pp->PresentationInterval = v ? D3DPRESENT_INTERVAL_ONE : D3DPRESENT_INTERVAL_IMMEDIATE;
+    Log::line(v ? tr("垂直同期: 入") : tr("垂直同期: 切"));
+}
+
+void Mod::onDeviceLost() { d_->overlay.lost(); }
+
+void Mod::onDeviceReset(IDirect3DDevice9* dev) { d_->overlay.setDevice(dev); }
+
+void Mod::onPresent(IDirect3DDevice9* dev) {
+    auto& d = *d_;
+    if (!d.enabled || !d.ctl) return;
+    if (dev != d.device) { d.device = dev; d.overlay.setDevice(dev); }
+
+    if (d.blocked) {
+        int bw = 0, bh = 0;
+        d.overlay.setLang(lang());
+        if (d.now() <= 60 && d.overlay.begin(&bw, &bh)) { d.drawBlocked(bh); d.overlay.end(); }
+        return;
+    }
+
+    for (int id : d.keys.poll()) {
+        if (id == kReload) {
+            d.ctl->releaseDummy(d.mem, &d.writer);
+            d.ctl->releasePause(d.mem, &d.writer);
+            d.ctl->releaseHud(d.mem, &d.writer);
+            d.ctl->releaseColors(d.mem, &d.writer);
+            d.flushDummy();
+            d.flushColors();
+            d.build();
+            Log::line(tr("設定を読み直しました"));
+            continue;
+        }
+        if (id >= kMenuBase) { d.menuKey(static_cast<MenuKey>(id - kMenuBase)); continue; }
+        if (id >= kArrowBase) {
+            static const MenuKey arrow[4] = {MenuKey::Up, MenuKey::Down, MenuKey::Left, MenuKey::Right};
+            d.menuKey(arrow[id - kArrowBase]);
+            continue;
+        }
+        if (id >= kSkipBase) { d.ctl->setPressed(true); continue; }
+        auto a = static_cast<Action>(id);
+        const bool menu = d.ctl->anyMenuOpen();
+        if (menu && a >= Action::CalibToggle && a <= Action::CalibSave) continue;  // メニュー中の矢印キーなどは位置合わせに使わない
+        if (d.ctl->view().calibrating && a >= Action::ToggleTools) continue;  // F9 などは位置合わせに使っている
+        if (a == Action::ToggleChar) { d.ctl->toggleCharMenu(d.mem); continue; }
+        if (a == Action::ToggleTools || a == Action::SaveState || a == Action::LoadState) { d.ctl->onToolAction(a, d.mem, &d.writer); continue; }
+        d.ctl->onAction(a);
+        if (a == Action::CalibSave && d.ctl->view().calibrating && d.ctl->perm().overlay) d.saveCalibration();
+    }
+
+    if (!d.gamePadTried) {
+        d.gamePadTried = true;
+        Log::line(installGamePadHook() ? tr("アケコンの読み取りに割り込みました") : tr("アケコンの読み取りに割り込めません（ゲームの版が違います）"));
+    }
+    if (const uint32_t t = gamePadThread()) {  // 状態の保存は、試合の更新と同じスレッドで描画しているときだけ（途中の状態を写さないため）
+        const bool same = t == GetCurrentThreadId();
+        d.ctl->setStatesUsable(same);
+        d.ctl->setBgmUsable(same && d.ctl->settings().tools.enabled && d.ctl->settings().tools.bgmLive && d.jukebox.ready());
+        if (!d.threadLogged) {
+            d.threadLogged = true;
+            Log::line(same ? tr("試合の更新と描画は同じスレッドです") : tr("試合の更新と描画のスレッドが違うので、セーブステートは使いません"));
+        }
+    }
+    d.ctl->holdStep(d.keys.held(static_cast<int>(Action::StepFrame)));
+    d.pollPad();
+
+    d.overlay.setLang(lang());
+    int w = 0, h = 0;
+    if (!d.overlay.begin(&w, &h)) {
+        // 描けないフレームでも記録は続ける（画面の大きさは前の値で十分）
+        d.ctl->tick(d.mem, d.now(), 1920, 1080, &d.writer);
+        d.afterTick();
+        return;
+    }
+    d.ctl->tick(d.mem, d.now(), w, h, &d.writer);
+    d.afterTick();
+    d.draw(w, h);
+    d.overlay.end();
+}
+
+}  // namespace p4im::win

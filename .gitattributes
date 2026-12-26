@@ -1,0 +1,4 @@
+# Keep every file exactly as it is (the scripts need CRLF, and the PowerShell files need their BOM)
+* -text
+*.cpp diff=cpp
+*.hpp diff=cpp

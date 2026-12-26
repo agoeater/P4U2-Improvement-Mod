@@ -1,0 +1,63 @@
+#include "hitbox.hpp"
+
+#include <algorithm>
+#include <cmath>
+
+namespace p4im {
+
+void projectPoint(double wx, double wy, const Camera& cam, const Projection& pr, double screenW,
+                  double screenH, float* outX, float* outY) {
+    const double res = pr.baseWidth > 0 ? screenW / pr.baseWidth : 1.0;
+    const double ppu = pr.pixelsPerUnit * cam.zoom * res;
+    const double camY = pr.cameraYFollows ? cam.y : 0.0;
+    *outX = static_cast<float>((wx - cam.x) * ppu + screenW / 2 + pr.offsetX * res);
+    *outY = static_cast<float>(screenH * pr.groundY - (wy - camY) * ppu + pr.offsetY * res);
+}
+
+std::vector<ScreenRect> projectBoxes(const CharSnapshot& c, int player, const Camera& cam,
+                                     const Projection& pr, double screenW, double screenH) {
+    std::vector<ScreenRect> out;
+    if (!c.valid) return out;
+    const double ox = c.posX * pr.posScale;
+    const double oy = c.posY * pr.posScale;
+    for (const auto& b : c.boxes) {
+        if (!(b.w > 0) || !(b.h > 0) || !std::isfinite(b.x) || !std::isfinite(b.y)) continue;
+        double bx = b.x * pr.boxScale, bw = b.w * pr.boxScale;
+        double by = b.y * pr.boxScale, bh = b.h * pr.boxScale;
+        // 横：データの向きと違う方を向いていれば左右反転
+        bool flip = pr.boxesFaceLeft ? c.facingRight : pr.flipWhenFacingLeft && !c.facingRight;
+        if (b.world) { bx = b.x; bw = b.w; by = b.y; bh = b.h; flip = !c.facingRight; }
+        double left = flip ? -(bx + bw) : bx;
+        double right = left + bw;
+        // 縦：世界は上向きが正。判定の y が下向きなら、上端 = -by
+        double top = pr.boxYDown && !b.world ? -by : by + bh;
+        double bottom = top - bh;
+        float sx1, sy1, sx2, sy2;
+        projectPoint(ox + left, oy + top, cam, pr, screenW, screenH, &sx1, &sy1);
+        projectPoint(ox + right, oy + bottom, cam, pr, screenW, screenH, &sx2, &sy2);
+        ScreenRect r;
+        r.left = std::min(sx1, sx2); r.right = std::max(sx1, sx2);
+        r.top = std::min(sy1, sy2); r.bottom = std::max(sy1, sy2);
+        r.kind = b.kind;
+        r.player = player;
+        r.inv = c.inv;
+        out.push_back(r);
+    }
+    return out;
+}
+
+std::vector<ScreenRect> clipToScreen(const std::vector<ScreenRect>& in, double w, double h) {
+    std::vector<ScreenRect> out;
+    for (auto r : in) {
+        if (r.right <= 0 || r.bottom <= 0 || r.left >= w || r.top >= h) continue;
+        r.left = std::max(r.left, 0.f);
+        r.top = std::max(r.top, 0.f);
+        r.right = std::min(r.right, static_cast<float>(w));
+        r.bottom = std::min(r.bottom, static_cast<float>(h));
+        if (r.right - r.left < 0.5f || r.bottom - r.top < 0.5f) continue;
+        out.push_back(r);
+    }
+    return out;
+}
+
+}  // namespace p4im

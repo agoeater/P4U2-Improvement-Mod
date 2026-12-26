@@ -1,0 +1,358 @@
+// 画面の見た目を、ゲームを起動せずに画像で確かめる道具。本物と同じ描画コードを使う。
+// 使い方: ui_preview.exe 出力フォルダ [差し色 RRGGBB] [幅 高さ] [p4u2im_preview.dat]
+#include <windows.h>
+#include <d3d9.h>
+
+#include <cstdio>
+#include <filesystem>
+#include <functional>
+#include <fstream>
+#include <iterator>
+#include <string>
+
+#include "../src/core/controller.hpp"
+#include "../src/core/scene_control.hpp"
+#include "../src/win/log.hpp"
+#include "../src/win/ui.hpp"
+#include "../tests/fake_memory.hpp"
+
+using namespace p4im;
+using namespace p4im::win;
+
+static bool saveBmp(IDirect3DDevice9* dev, const std::wstring& path) {
+    IDirect3DSurface9 *bb = nullptr, *sys = nullptr;
+    if (FAILED(dev->GetBackBuffer(0, 0, D3DBACKBUFFER_TYPE_MONO, &bb))) return false;
+    D3DSURFACE_DESC d{};
+    bb->GetDesc(&d);
+    D3DLOCKED_RECT lr{};
+    if (FAILED(dev->CreateOffscreenPlainSurface(d.Width, d.Height, d.Format, D3DPOOL_SYSTEMMEM, &sys, nullptr)) ||
+        FAILED(dev->GetRenderTargetData(bb, sys)) || FAILED(sys->LockRect(&lr, nullptr, D3DLOCK_READONLY))) return false;
+    BITMAPFILEHEADER fh{};
+    BITMAPINFOHEADER ih{};
+    ih.biSize = sizeof ih;
+    ih.biWidth = static_cast<LONG>(d.Width);
+    ih.biHeight = -static_cast<LONG>(d.Height);
+    ih.biPlanes = 1;
+    ih.biBitCount = 32;
+    fh.bfType = 0x4D42;
+    fh.bfOffBits = sizeof fh + sizeof ih;
+    fh.bfSize = fh.bfOffBits + d.Width * d.Height * 4;
+    FILE* f = _wfopen(path.c_str(), L"wb");
+    if (!f) return false;
+    std::fwrite(&fh, sizeof fh, 1, f);
+    std::fwrite(&ih, sizeof ih, 1, f);
+    for (UINT y = 0; y < d.Height; ++y) std::fwrite(static_cast<char*>(lr.pBits) + y * lr.Pitch, 4, d.Width, f);
+    std::fclose(f);
+    sys->UnlockRect();
+    sys->Release();
+    bb->Release();
+    return true;
+}
+
+int wmain(int argc, wchar_t** argv) {
+    const std::wstring out = argc > 1 ? argv[1] : L".";
+    UiTheme theme;
+    if (argc > 2) theme.accent = 0xFF000000 | std::stoul(argv[2], nullptr, 16);
+    const int W = argc > 4 ? _wtoi(argv[3]) : 1920, H = argc > 4 ? _wtoi(argv[4]) : 1080;
+
+    HWND wnd = CreateWindowW(L"STATIC", L"", WS_POPUP, 0, 0, 64, 64, nullptr, nullptr, nullptr, nullptr);  // 表示しない
+    IDirect3D9Ex* d3d = nullptr;  // ゲームと同じ 9Ex。全画面のゲームが動いていても使える
+    Direct3DCreate9Ex(D3D_SDK_VERSION, &d3d);
+    D3DPRESENT_PARAMETERS pp{};
+    pp.BackBufferWidth = W;
+    pp.BackBufferHeight = H;
+    pp.BackBufferFormat = D3DFMT_X8R8G8B8;
+    pp.SwapEffect = D3DSWAPEFFECT_DISCARD;
+    pp.hDeviceWindow = wnd;
+    pp.Windowed = TRUE;
+    IDirect3DDevice9Ex* dev = nullptr;
+    const HRESULT hr = d3d ? d3d->CreateDeviceEx(d3d->GetAdapterCount() - 1, D3DDEVTYPE_HAL, wnd, D3DCREATE_HARDWARE_VERTEXPROCESSING, &pp, nullptr, &dev) : E_FAIL;
+    if (FAILED(hr)) {
+        std::printf("D3D9 を使えません（%08lX、窓 %p、画面 %u）\n", static_cast<unsigned long>(hr), static_cast<void*>(wnd), d3d ? d3d->GetAdapterCount() : 0);
+        return 1;
+    }
+    Overlay o;
+    if (argc > 6) setLang(static_cast<Lang>(_wtoi(argv[6])));  // 0 ja, 1 en, 2 zh, 3 ko, 4 pt, 5 es
+    o.setLang(lang());
+    o.setDevice(dev);
+    const float s = H / 1080.f;
+
+    // キャラ変更メニュー（テストと同じ偽のメモリから）
+    constexpr uint64_t G = 0x140D0DDF0ull, S = 0x140EC1BC0ull;
+    FakeMemory m;
+    for (int i = 0; i < 0xC00; i += 4) m.set<int32_t>(G + i, 0);
+    for (int i = 0; i < 0x800; i += 4) m.set<int32_t>(S + i, 0);
+    m.set<int32_t>(G + 0x90, 9);
+    m.set<int32_t>(G + 0x454, 0); m.set<int32_t>(G + 0x460, 4); m.set<int32_t>(G + 0x464, 4); m.set<int32_t>(G + 0x468, 4); m.set<int32_t>(G + 0x46C, -1);
+    m.set<int32_t>(G + 0x47C, 16); m.set<int32_t>(G + 0x488, 27); m.set<int32_t>(G + 0x494, 14);
+    m.set<int32_t>(G + 0x4A8, 12); m.set<int32_t>(G + 0x4AC, 81);
+    m.set<int32_t>(0x1409153E0ull + 0x2D4, 0);
+    m.set<int32_t>(S + 0x1EC, 28); m.set<int32_t>(S + 0x4C8, 21); m.set<int32_t>(S + 0x740, 120);
+    for (int i = 0; i < 21; ++i) m.set<int32_t>(S + 0x3EC + i * 4, i + 5);
+    for (int i = 0; i < 120; ++i) m.set<int32_t>(S + 0x4CC + i * 4, i);
+    SceneControl sc(SceneConfig::fromIni(Ini::parse(
+        "[scene]\nchar_change=true\ninfo=$main+0xD0DDF0\nnet=$main+0x9153E0\nvs_ctr=$main+0x1490960\n"
+        "tasks=$main+0xD0EF58\nload_task_vtable=0x599250\nselect=$main+0xEC1BC0\n")));
+    Permissions perm;
+    perm.category = ModeCategory::Training;
+    perm.overlay = perm.trainingWrites = true;
+    if (!sc.openMenu(m, perm)) std::puts("キャラ変更メニューを開けません");
+    sc.onKey(MenuKey::Down);
+    sc.onKey(MenuKey::Down);
+
+    DummyConfig dc;
+    dc.playState = dc.playSlot = dc.recordData = AddrExpr::parse("$main+0x10");
+    dc.wakeup.commands = {{"623C", 70}, {"2A", 30}};
+    dc.guard.slots = {{1, 1}};
+    dc.wakeup.chance = 80;
+    bool on = true;
+    DummyMenu dm;
+    dm.handle(MenuKey::Toggle, dc, on);
+    for (int i = 0; i < 4; ++i) dm.handle(MenuKey::Down, dc, on);
+
+    // 情報パネル（値は見本）
+    UiWindow blocked;
+    UiWindow p;
+    p.title = "P4U2 Improvement Mod";
+    p.caption = trf("{0}（{1}）", tr("トレーニング"), 9);
+    auto stat = [&](const char* l, const char* v, const char* sub, UiRow::Tone t) { UiRow r; r.label = l; r.value = v; r.sub = sub; r.tone = t; p.rows.push_back(r); };
+    stat(tr("フレーム差"), "+3", trf("発生 {0} / 持続 {1} / 硬直 {2}", 7, 3, 14).c_str(), UiRow::Tone::Good);
+    stat(tr("ダメージ"), "3120", trf("{0} ヒット / 前回 {1} / 一撃 {2} / 最大 {3}", 8, 2450, 640, 5210).c_str(), UiRow::Tone::Accent);
+    UiRow msg; msg.kind = UiRow::Kind::Text; msg.label = trf("状態 {0} に保存しました", 1); msg.tone = UiRow::Tone::Accent;
+    p.rows.push_back(msg);
+    p.hints = {{"F1", tr("閉じる")}, {"F2", tr("判定"), true}, {"F3", tr("フレーム"), true}, {"F5", tr("ダメージ"), true, false}, {"F11", tr("ダミー"), true, false}, {"HOME", tr("キャラ変更")}, {"TAB", tr("ツール")}};
+
+    FrameMeter fm;
+    for (int i = 0; i < 150; ++i) {
+        PlayerFrame a, b;
+        const int k = i % 50;
+        a.actionable = k < 10 || k > 36; a.hitboxActive = k >= 17 && k < 21; a.invulnerable = k >= 10 && k < 16 ? kInvAll : k >= 36 && k < 44 ? kInvThrow : 0;
+        b.actionable = k < 17 || k > 33; b.hitstun = !b.actionable && i < 100; b.blockstun = !b.actionable && i >= 100;
+        fm.push(a, b);
+    }
+    // オンラインの見本（偽のメモリで、本物の Controller を動かす）
+    constexpr uint64_t OM = 0x140000000ull, OD = OM + 0x8E0E50, OR = OM + 0x8E0E40, OQ = OM + 0x9153E0, ME = 0x300000000ull, OP = 0x300001000ull;
+    FakeMemory om;
+    for (int i = 0; i < 0x2F00; ++i) om.set<uint8_t>(OD + i, 0);
+    for (int i = 0; i < 0x80; ++i) { om.set<uint8_t>(ME + i, 0); om.set<uint8_t>(OP + i, 0); }
+    om.set<int32_t>(OQ + 0x240, 0); om.set<int32_t>(OQ + 0x2D4, 1); om.set<int32_t>(OQ + 0x2DC, 0);
+    om.set<uint64_t>(OR + 0x18978, ME); om.set<uint64_t>(OR + 0x189B0, ME); om.set<uint64_t>(OR + 0x189B8, OP);
+    om.set<uint32_t>(ME + 0x38, 2); om.set<uint32_t>(OP + 0x38, 3); om.set<uint8_t>(OP + 0x65, 13); om.set<uint8_t>(OP + 0x66, 3); om.set<uint16_t>(OP + 0x74, 512);
+    om.set<int32_t>(OM + 0x1000, 4); om.set<int32_t>(OM + 0x1513514, 48); om.set<int32_t>(OM + 0x1513518, 2);
+    om.set<uint8_t>(OD + 0x20, 3); om.set<uint8_t>(OD + 0x21, 53); om.set<uint8_t>(OD + 0x22, 120); om.set<uint16_t>(OD + 0x34, 13); om.set<int16_t>(OD + 0x38, 3);
+    om.set<uint32_t>(OD + 0x2C, 3);
+    om.set<uint16_t>(OD + 0x140 * 4 + 0x7C, 120); om.set<uint16_t>(OD + 0x140 * 4 + 0xDC, 63); om.set<uint16_t>(OD + 0x140 * 4 + 0x174, 508);
+    const Ini oi = Ini::parse("[mode]\naddress=$main+0x1000\nonline=4\nmenu=13\n[online]\ndata=$main+0x8E0E50\nsession=$main+0x8E0E40\nmatch=$main+0x9153E0\nping=$main+0x1513514\n");
+    Controller oc(Settings::fromIni(oi, nullptr), GameLayout::fromIni(oi, nullptr));
+    {   // 40 試合ぶんの記録
+        RankState rs{11, 1, 0};
+        ColorState cs{4, 55, 60};
+        std::string log = matchCsvHeader() + "\n";
+        int psr = 480;
+        for (int i = 0; i < 40; ++i) {
+            MatchRecord mr;
+            mr.time = "2026-12-26 12:00:00";
+            const bool win = i < 8 ? i % 2 == 0 : i < 16 || i % 3 != 0;
+            mr.result = win ? MatchRecord::Result::Win : MatchRecord::Result::Lose;
+            mr.me = 4; mr.opp = (i * 7 + 1) % kNetChars;
+            mr.rank0 = rs; mr.rank1 = rs = rankAfter(rs, rs.rank + i % 3 - 1, win);
+            mr.color0 = cs; mr.color1 = cs = colorAfter(cs, i % 4 ? cs.color : 6, win);
+            mr.psr0 = psr; mr.psr1 = psr = psr + (win ? 6 : -5);
+            log += matchCsvLine(mr) + "\n";
+        }
+        oc.online().loadLog(log);
+    }
+    for (int i = 0; i < 3000; ++i) {
+        om.set<int32_t>(OM + 0x1513514, i < 900 ? 48 : i < 1300 ? 92 : i < 1500 ? 164 : 55 + i / 180);
+        om.set<int32_t>(OM + 0x1513518, i % 90 < 8 ? 5 : i > 1300 && i < 1500 ? 8 : (i / 30) % 3);
+        oc.tick(om, i / 60.0, W, H);
+    }
+
+    // 記録がまだ無く、昇格に向けて 1 勝だけ積んだところ（師範・橙）
+    om.set<uint8_t>(OD + 0x20, 2); om.set<uint16_t>(OD + 0x34, 23); om.set<int16_t>(OD + 0x38, 1);
+    Controller first(Settings::fromIni(oi, nullptr), GameLayout::fromIni(oi, nullptr));
+    om.set<int32_t>(OM + 0x1000, 13); om.set<int32_t>(OQ + 0x2D4, 0);
+    for (int i = 0; i < 120; ++i) first.tick(om, i / 60.0, W, H);
+
+    {   // ゲームの版が違うときの知らせ
+        UiRow n;
+        n.kind = UiRow::Kind::Text;
+        n.tone = UiRow::Tone::Warn;
+        n.label = tr("ゲームの版が想定と違うので、この mod は何もしません。新しい版の mod を待ってください");
+        blocked.title = "P4U2 Improvement Mod";
+        blocked.rows.push_back(n);
+    }
+    PreviewData pd;
+    if (argc > 5) {
+        std::ifstream f(argv[5], std::ios::binary);
+        if (!pd.load(std::string(std::istreambuf_iterator<char>(f), {}))) std::puts("プレビューのデータを読めません");
+    }
+    int ng = 0;
+    auto shot = [&](const wchar_t* name, const std::function<void(int, int)>& draw) {
+        D3DRECT sky{0, 0, W, H * 6 / 10}, floor{0, H * 6 / 10, W, H}, light{W / 2, H / 5, W * 9 / 10, H / 2};  // 明るい所と暗い所で見え方を確かめる
+        dev->Clear(1, &sky, D3DCLEAR_TARGET, 0xFF6E7FA8, 1, 0);
+        dev->Clear(1, &floor, D3DCLEAR_TARGET, 0xFF4B3A33, 1, 0);
+        dev->Clear(1, &light, D3DCLEAR_TARGET, 0xFFE8E2C8, 1, 0);
+        int w = 0, h = 0;
+        if (!o.begin(&w, &h)) { std::puts("描画を始められません"); ++ng; return; }
+        draw(w, h);
+        o.end();
+        if (!saveBmp(dev, out + L"\\" + name)) ++ng;
+    };
+    auto common = [&](int w, int h) { drawFrameMeter(o, fm, w, h, s); drawPanel(o, p, 10 * s, 10 * s, s, theme); };
+    shot(L"chara.bmp", [&](int w, int h) { common(w, h); UiAnim a; a.shown = 1; drawMenu(o, sc.menuWindow(), w, h, s, theme, a, 0.1f, &pd); });
+    // いろいろなキャラと色（キャラ, 色, ペルソナ色, フラグ 4 = シャドウ, メガネ, ステージ, 曲）
+    static const int cases[][7] = {{4, 0, 5, 4, 2, 20, 134}, {12, 3, 3, 0, -1, 32, 46}, {18, 1, 9, 4, 7, 17, 137}, {8, 27, 0, 0, 12, 22, 121},
+                                   {16, 0, 0, 0, 3, 28, 55}, {21, 6, 6, 0, 1, 34, 89}, {11, 0, 20, 4, 0, 13, 45}, {2, 10, 2, 0, 27, 14, 152}};
+    for (size_t i = 0; i < std::size(cases); ++i) {
+        const uint64_t at[] = {0x454, 0x460, 0x464, 0x468, 0x46C, 0x4A8, 0x4AC};
+        for (int k = 0; k < 7; ++k) m.set<int32_t>(G + at[k], cases[i][k]);
+        sc.closeMenu();
+        sc.openMenu(m, perm);
+        if (i % 2) { sc.onKey(MenuKey::Up); sc.onKey(MenuKey::Up); }
+        shot((L"pick" + std::to_wstring(i) + L".bmp").c_str(), [&](int w, int h) { UiAnim a; a.shown = 1; drawMenu(o, sc.menuWindow(), w, h, s, theme, a, 0.1f, &pd); });
+    }
+    shot(L"dummy.bmp", [&](int w, int h) { common(w, h); UiAnim a; a.shown = 1; drawMenu(o, dm.window(dc, on), w, h, s, theme, a, 0.1f); });
+    dm.handle(MenuKey::Up, dc, on);
+    dm.handle(MenuKey::Up, dc, on);
+    dm.handle(MenuKey::Up, dc, on);                  // 起き上がりの行動 1
+    dm.handle(MenuKey::Enter, dc, on);
+    for (uint32_t g : {0u, 2u, 0u, 4u, 6u, 0x4006u}) dm.capture(g, dc);
+    shot(L"dummy_edit.bmp", [&](int w, int h) { common(w, h); UiAnim a; a.shown = 1; drawMenu(o, dm.window(dc, on), w, h, s, theme, a, 0.1f); });
+    dm.capture(0, dc);
+    dc.burst = 70;
+    for (int i = 0; i < 15; ++i) dm.handle(MenuKey::Down, dc, on);
+    shot(L"dummy_burst.bmp", [&](int w, int h) { common(w, h); UiAnim a; a.shown = 1; drawMenu(o, dm.window(dc, on), w, h, s, theme, a, 0.1f); });
+    shot(L"online_battle.bmp", [&](int w, int h) { drawPanel(o, oc.panelWindow(), 10 * s, 10 * s, s, theme); drawNetGraph(o, oc.net(), w, h, s); });
+    shot(L"blocked.bmp", [&](int, int) { drawPanel(o, blocked, 10 * s, 10 * s, s, theme); });
+    shot(L"online_first.bmp", [&](int w, int h) { drawOnlineCard(o, first.online().card(), w, h, s, theme); });
+    shot(L"online_menu.bmp", [&](int w, int h) { drawOnlineCard(o, oc.online().card(), w, h, s, theme); });
+    {   // ツールの画面（テストと同じ偽のメモリで、本物の Controller を動かす）
+        constexpr uint64_t M = 0x140000000ull, P1 = 0x210000000ull, P2 = 0x210100000ull;
+        FakeMemory t;
+        for (int i = 0; i < 0x40; i += 4) { t.set<int32_t>(P1 + i, 0); t.set<int32_t>(P2 + i, 0); }
+        t.set<uint32_t>(P1 + 0x20, 1); t.set<uint32_t>(P2 + 0x20, 1);
+        t.set<int32_t>(M + 0x1000, 9); t.set<int32_t>(M + 0x1004, 0);
+        t.set<uint64_t>(M + 0x2000, P1); t.set<uint64_t>(M + 0x2008, P2);
+        t.set<int32_t>(M + 0x3000, 0); t.set<int32_t>(M + 0x4000, 0); t.set<int32_t>(M + 0x4004, 1);
+        for (int i = 0; i < 5 * 0x12D4; ++i) t.set<uint8_t>(M + 0x8000 + i, 0);
+        const uint16_t rec[] = {5, 5, 5, 2, 2, 2, 3, 3, 6, 6 | 0x40, 6 | 0x40, 5, 5, 5, 5, 5, 5, 5, 5, 4, 4, 5, 2 | 0x10, 2 | 0x10, 5};
+        t.set<int32_t>(M + 0x8000 + 16, static_cast<int32_t>(std::size(rec)));
+        for (size_t i = 0; i < std::size(rec); ++i) t.set<uint16_t>(M + 0x8000 + 20 + 2 * i, rec[i]);
+        const Ini ini = Ini::parse("[mode]\naddress=$main+0x1000\ntraining=9\nmenu=13\nonline_flag=$main+0x1004\noverlay_allowed=training\ndebounce_frames=1\n"
+            "[players]\np1=$main+0x2000, 0\np2=$main+0x2008, 0\npos_x=0x10:i32\npos_y=0x14:i32\nfacing=0x18:i32\nhp=0x1C:i32\nactionable=0x20:u32&1\nhitstun=0x24:i32\nblockstun=0x28:i32\n"
+            "[dummy]\nplay_state=$main+0x5000\nplay_slot=$main+0x5004\nrecord_data=$main+0x8000\n"
+            "[tools]\npause_flag=$main+0x3000\nstate_manager=$main+0x20000\npad_slots=$main+0x40C64\nowner_side=$main+0x404A4\nhud_flag=$main+0x3004\nbgm_live=true\n"
+            "[scene]\ninfo=$main+0x40000\nselect=$main+0x50000\n[color]\ntextures=$main+0x60000\nbanks=$main+0x70000\n"
+            "[online]\ndata=$main+0x90000\nsession=$main+0xA0000\nmatch=$main+0xC0000\nbgm=88\n[input]\nbuffers=0x100\ncommands=0x200\nnames=236:0xAC\n[keys]\npad_save_state=0x2001000\npad_load_state=0x2004000\n");
+        t.set<int32_t>(M + 0x40C64, 0); t.set<int32_t>(M + 0x40C68, 1); t.set<int32_t>(M + 0x404A4, 0); t.set<uint32_t>(M + 0x3004, 0);
+        t.set<int32_t>(M + 0x40000 + 0x4AC, 88); t.set<int32_t>(M + 0x50000 + 0x740, 2); t.set<int32_t>(M + 0x50000 + 0x4CC, 88); t.set<int32_t>(M + 0x50000 + 0x4D0, 16);
+        t.set<int32_t>(M + 0x40000 + 0x454, 0); t.set<int32_t>(M + 0x40000 + 0x460, 2); t.set<int32_t>(M + 0x40000 + 0x464, 2);
+        t.set<uint64_t>(M + 0x60000, M + 0x61000); t.set<int32_t>(M + 0x6000C, 4); t.set<uint64_t>(M + 0x61000 + 8, M + 0x62000);
+        t.set<int32_t>(M + 0x70000 + 0x18, 256); t.set<int32_t>(M + 0x70000 + 0x824, 1);
+        t.set<uint64_t>(M + 0x62000 + 8, M + 0x63000); t.set<int32_t>(M + 0x62000 + 0x14, 256); t.set<uint64_t>(M + 0x63000 + 128, M + 0x64000);
+        t.set<int32_t>(M + 0x64000 + 0x14, 0); t.set<int32_t>(M + 0x64000 + 0x1048, 256); t.set<int32_t>(M + 0x64000 + 0x104C, 32);
+        for (uint32_t i = 0; i < 256; ++i) for (uint64_t at : {uint64_t{0x48}, uint64_t{0x848}})
+            t.set<uint32_t>(M + 0x64000 + at + 4 * i, i ? 0xFF000000u | (250 - i % 12 * 18) << 16 | (200 - i % 12 * 14) << 8 | (i / 12 * 9 & 255) : 0xFF00u);
+        Controller c(Settings::fromIni(ini, nullptr), GameLayout::fromIni(ini, nullptr));
+        c.setBgmUsable(true);
+        const auto pals = std::filesystem::path(out) / L"palettes";
+        c.setPaletteDir(pals, nullptr);
+        {   // 見本のパレット
+            PaletteFile f;
+            f.chara = 0;
+            f.creator = "Creator";
+            auto& q = f.pal[0].emplace();
+            for (uint32_t i = 0; i < 256; ++i) q[i] = i ? 0xFF000000u | (240 - i % 12 * 16) | (60 + i / 12 * 7) << 8 | (i % 12 * 9) << 16 : 0xFF00u;
+            std::ofstream(pals / "Yu" / "Midnight Blue.p4pl", std::ios::binary) << serializePalette(f);
+            c.setPaletteDir(pals, nullptr);
+            c.loadColors("[files]\n0.2.body = Yu/Midnight Blue.p4pl\n");
+        }
+        for (int i = 0; i < 5; ++i) c.tick(t, i / 60.0, W, H, &t);
+        auto page = [&](const wchar_t* name) {
+            shot(name, [&](int w, int h) { common(w, h); UiAnim a; a.shown = 1; drawMenu(o, c.toolsWindow(), w, h, s, theme, a, 0.1f); });
+        };
+        c.onToolAction(Action::ToggleTools, t, &t);
+        if (!c.toolsOpen()) { std::puts("ツールの画面を開けません"); ++ng; }
+        c.onToolKey(MenuKey::Down, t, &t);
+        page(L"tools.bmp");
+        auto press = [&](const char* label) {
+            for (int i = 0; i < 30; ++i) {
+                for (auto& r : c.toolsWindow().rows) if (r.selected && r.label == label) { c.onToolKey(MenuKey::Enter, t, &t); return; }
+                c.onToolKey(MenuKey::Down, t, &t);
+            }
+            std::printf("行がありません: %s\n", label);
+            ++ng;
+        };
+        press(tr("カラー"));
+        for (int i = 0; i < 15; ++i) c.tick(t, 1 + i / 60.0, W, H, &t);
+        for (int i = 0; i < 2; ++i) c.onToolKey(MenuKey::Down, t, &t);
+        for (int i = 0; i < 2; ++i) c.onToolKey(MenuKey::Right, t, &t);
+        for (int i = 0; i < 2; ++i) c.onToolKey(MenuKey::Down, t, &t);
+        c.onToolKey(MenuKey::K9, t, &t);
+        c.onToolKey(MenuKey::K9, t, &t);
+        page(L"tools_color.bmp");
+        c.onToolKey(MenuKey::Backspace, t, &t);
+        press(tr("編集"));
+        for (int i = 0; i < 4; ++i) c.onToolKey(MenuKey::Down, t, &t);
+        page(L"tools_edit.bmp");
+        c.switchMenu(t);
+        press(tr("ボタン"));
+        page(L"tools_pad.bmp");
+        c.switchMenu(t);
+        press(tr("ゲームを再起動"));
+        page(L"tools_restart.bmp");
+        // メニューで開いたとき。キャラを選んで色を直す画面には、横に絵が出る
+        Controller mc(Settings::fromIni(ini, nullptr), GameLayout::fromIni(ini, nullptr));
+        mc.setBgmUsable(true);
+        mc.setPaletteDir(pals, nullptr);
+        mc.loadColors("[colors]\n0.0.body = all:90:0:0\n");
+        mc.setPaletteSource([&](int ch, int col, bool persona, PaletteColors& q) { return pd.palette(ch, col, persona, q); });
+        t.set<int32_t>(M + 0x1000, 13);
+        for (int i = 0; i < 130; ++i) mc.tick(t, 10 + i / 60.0, W, H, &t);
+        auto menuPage = [&](const wchar_t* name) {
+            shot(name, [&](int w, int h) {
+                UiAnim a;
+                a.shown = 1;
+                auto win = mc.toolsWindow();
+                win.preview.stamp = mc.colorStamp();
+                drawMenu(o, win, w, h, s, theme, a, 0.1f, &pd, [&](int ch, int col, bool persona, PaletteColors& q) { mc.tintPreview(ch, col, persona, q); });
+            });
+        };
+        mc.onToolAction(Action::ToggleTools, t, &t);
+        menuPage(L"anywhere.bmp");
+        for (int i = 0; i < 10; ++i) {
+            bool at = false;
+            for (auto& r : mc.toolsWindow().rows) at = at || (r.selected && r.label == tr("カラー"));
+            if (at) break;
+            mc.onToolKey(MenuKey::Down, t, &t);
+        }
+        mc.onToolKey(MenuKey::Enter, t, &t);
+        for (int i = 0; i < 5; ++i) mc.onToolKey(MenuKey::Down, t, &t);
+        mc.onToolKey(MenuKey::Right, t, &t);
+        menuPage(L"anywhere_color.bmp");
+    }
+    // 描画の重さ（CPU 時間）。何も描かないときとの差も見る
+    auto cost = [&](const std::function<void(int, int)>& draw) {
+        FILETIME c, e, k0, u0, k1, u1;
+        auto ms = [](FILETIME a, FILETIME b) {
+            auto v = [](FILETIME f) { return static_cast<uint64_t>(f.dwHighDateTime) << 32 | f.dwLowDateTime; };
+            return (v(b) - v(a)) / 10000.0;
+        };
+        GetThreadTimes(GetCurrentThread(), &c, &e, &k0, &u0);
+        for (int i = 0; i < 500; ++i) {
+            int w, h;
+            if (!o.begin(&w, &h)) break;
+            draw(w, h);
+            o.end();
+        }
+        GetThreadTimes(GetCurrentThread(), &c, &e, &k1, &u1);
+        return (ms(k0, k1) + ms(u0, u1)) / 500;
+    };
+    const double none = cost([](int, int) {}), usual = cost(common);
+    const double full = cost([&](int w, int h) { common(w, h); UiAnim a; a.shown = 1; drawMenu(o, sc.menuWindow(), w, h, s, theme, a, 0.1f, &pd); });
+    std::printf("CPU 時間 1 回: 空 %.3f / パネルとメーター %.3f / メニューも %.3f ms、失敗 %d\n", none, usual, full, ng);
+    dev->Release();
+    d3d->Release();
+    return ng ? 1 : 0;
+}

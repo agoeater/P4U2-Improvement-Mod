@@ -1,0 +1,17 @@
+# Build output
+build*/
+dist/
+__pycache__/
+*.pyc
+*.orig
+
+# Never commit binaries, game files or personal data
+*.dll
+*.exe
+*.zip
+*.pac
+*.dat
+*.log
+*.csv
+p4u2im.ini
+p4u2im_*

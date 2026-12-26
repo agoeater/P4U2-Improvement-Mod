@@ -1,0 +1,3524 @@
+// Windows に依存しない部分の単体テスト。g++ / clang / MSVC のどれでもビルドできます。
+//   Linux:   g++ -std=c++17 -O1 -Wall -Wextra tests/test_core.cpp src/core/*.cpp -o test_core && ./test_core
+//   Windows: build.bat test
+#include <chrono>
+#include <cmath>
+#include <cstdio>
+#include <filesystem>
+#include <fstream>
+#include <sstream>
+#include <functional>
+#include <map>
+#include <set>
+#include <string>
+#include <vector>
+
+#include "../src/core/bgm_pack.hpp"
+#include "../src/core/config.hpp"
+#include "../src/core/controller.hpp"
+#include "../src/core/defaults.hpp"
+#include "../src/core/dummy_menu.hpp"
+#include "../src/core/frame_meter.hpp"
+#include "../src/core/game_layout.hpp"
+#include "../src/core/hitbox.hpp"
+#include "../src/core/i18n.hpp"
+#include "../src/core/mode_gate.hpp"
+#include "../src/core/net_meter.hpp"
+#include "../src/core/preview.hpp"
+#include "../src/core/preview_make.hpp"
+#include "../src/core/recording.hpp"
+#include "../src/core/sigscan.hpp"
+#include "../src/core/state_save.hpp"
+#include "fake_memory.hpp"
+
+using namespace p4im;
+
+static int g_fail = 0, g_pass = 0;
+static std::vector<std::pair<std::string, std::function<void()>>>& registry() {
+    static std::vector<std::pair<std::string, std::function<void()>>> r;
+    return r;
+}
+struct Reg { Reg(const char* n, std::function<void()> f) { registry().push_back({n, f}); } };
+#define TEST(name) static void name(); static Reg reg_##name(#name, name); static void name()
+#define CHECK(cond) do { if (!(cond)) { ++g_fail; std::printf("  NG %s:%d  %s\n", __FILE__, __LINE__, #cond); } else ++g_pass; } while (0)
+#define NEAR(a, b) CHECK(std::fabs((a) - (b)) < 1e-3)
+
+// ---------------------------------------------------------------- config
+TEST(parse_numbers) {
+    CHECK(parseInt("0x1A") == 26);
+    CHECK(parseInt("-12") == -12);
+    CHECK(parseInt(" 0X10 ") == 16);
+    CHECK(!parseInt("12z"));
+    CHECK(!parseInt(""));
+    NEAR(*parseDouble("1.5"), 1.5);
+    NEAR(*parseDouble("0x10"), 16.0);
+}
+
+TEST(addr_expr) {
+    auto e = AddrExpr::parse("$main+0x2000, 0x10, 0x8");
+    CHECK(e.valid);
+    CHECK(e.module == "$main");
+    CHECK(e.base == 0x2000);
+    CHECK(e.offsets.size() == 2);
+    CHECK(!AddrExpr::parse("$main+zz").valid);
+    CHECK(!AddrExpr::parse("").valid);
+    auto abs = AddrExpr::parse("0x7FF000");
+    CHECK(abs.valid && abs.module.empty() && abs.base == 0x7FF000);
+    CHECK(AddrExpr::parse("P4U2.exe+0x10").module == "p4u2.exe");
+
+    FakeMemory m;
+    m.set<uint64_t>(0x140002000ull, 0x300000000ull);
+    m.set<uint64_t>(0x300000010ull, 0x400000000ull);
+    auto r = resolve(e, m);
+    CHECK(r && *r == 0x400000008ull);
+    m.set<uint64_t>(0x300000010ull, 0);  // ヌルポインタ
+    CHECK(!resolve(e, m));
+    CHECK(!resolve(AddrExpr::parse("nosuch.dll+0x10"), m));
+    // 32bit
+    FakeMemory m32;
+    m32.psize = 4;
+    m32.modules["$main"] = 0x400000;
+    m32.set<uint32_t>(0x402000, 0x10000000);
+    auto r32 = resolve(AddrExpr::parse("$main+0x2000, 0x4"), m32);
+    CHECK(r32 && *r32 == 0x10000004);
+}
+
+TEST(ini_parse_and_set) {
+    const char* text =
+        "\xEF\xBB\xBF; comment\n[Mode]\naddress = $main+0x10 ; モード\ntraining = 1, 2,0x3\n\n[net]\nlevels=\"4:青:3080FF\"\n";
+    auto ini = Ini::parse(text);
+    CHECK(ini.get("mode", "address") == "$main+0x10");
+    CHECK(ini.getIntList("mode", "training") == (std::vector<int64_t>{1, 2, 3}));
+    CHECK(ini.get("NET", "LEVELS") == "4:青:3080FF");
+    CHECK(ini.getBool("x", "y", true));
+    std::string t2 = Ini::setValue(text, "mode", "address", "$main+0x20");
+    CHECK(t2.find("address = $main+0x20  ; モード") != std::string::npos);
+    std::string t3 = Ini::setValue(t2, "net", "sample_hz", "5");
+    CHECK(Ini::parse(t3).getInt("net", "sample_hz", 0) == 5);
+    std::string t4 = Ini::setValue(t3, "hitbox", "offset_x", "3");
+    CHECK(Ini::parse(t4).getInt("hitbox", "offset_x", 0) == 3);
+    CHECK(Ini::parse(t4).get("mode", "address") == "$main+0x20");
+}
+
+// ---------------------------------------------------------------- sigscan
+TEST(sigscan) {
+    CHECK(!Pattern::parse("?? ??"));
+    CHECK(!Pattern::parse("4"));
+    auto p = Pattern::parse("48 8B 05 ?? ?? ?? ?? 48 85 C0");
+    CHECK(p.has_value());
+    std::vector<uint8_t> code = {0x90, 0x90, 0x48, 0x8B, 0x05, 0x10, 0x00, 0x00, 0x00, 0x48, 0x85, 0xC0, 0xC3};
+    auto hit = findPattern(code.data(), code.size(), *p);
+    CHECK(hit && *hit == 2);
+    CHECK(countPattern(code.data(), code.size(), *p) == 1);
+    auto tgt = ripRelative(code.data(), code.size(), 2, 0x140001002ull, 3, 7);
+    CHECK(tgt && *tgt == 0x140001002ull + 7 + 0x10);
+}
+
+// ---------------------------------------------------------------- gate
+static GateConfig gateCfg() {
+    GateConfig g;
+    g.modes.training = {5};
+    g.modes.replay = {6};
+    g.modes.offlineVersus = {3};
+    g.modes.offlineOther = {2};
+    g.modes.online = {8, 9};
+    g.modes.menu = {0};
+    g.debounceFrames = 3;
+    return g;
+}
+
+static Permissions run(Gate& g, GateInputs in, int frames) {
+    Permissions p;
+    for (int i = 0; i < frames; ++i) p = g.update(in);
+    return p;
+}
+
+TEST(gate_unknown_and_unreadable_mode_block) {
+    Gate g(gateCfg());
+    GateInputs in;
+    auto p = run(g, in, 100);  // モードが読めない
+    CHECK(!p.overlay && !p.trainingWrites && p.netMeter);
+    in.modeRaw = 77;           // 一覧に無い値
+    p = run(g, in, 100);
+    CHECK(!p.overlay);
+    CHECK(p.category == ModeCategory::Unknown);
+}
+
+TEST(gate_training_needs_debounce) {
+    Gate g(gateCfg());
+    GateInputs in;
+    in.modeRaw = 5;
+    auto p = run(g, in, 2);
+    CHECK(!p.overlay);
+    p = run(g, in, 1);
+    CHECK(p.overlay && p.trainingWrites);
+}
+
+TEST(gate_replay_and_versus) {
+    Gate g(gateCfg());
+    GateInputs in;
+    in.modeRaw = 6;
+    auto p = run(g, in, 5);
+    CHECK(p.overlay && !p.trainingWrites);
+    in.modeRaw = 3;
+    p = run(g, in, 1);
+    CHECK(!p.overlay);  // モードが変わったら数え直し
+    p = run(g, in, 5);
+    CHECK(p.overlay && !p.trainingWrites);
+    in.modeRaw = 2;     // オフライン（その他）は既定では表示しない
+    p = run(g, in, 10);
+    CHECK(!p.overlay);
+}
+
+TEST(gate_online_evidence_blocks) {
+    Gate g(gateCfg());
+    GateInputs in;
+    in.modeRaw = 8;
+    auto p = run(g, in, 50);
+    CHECK(!p.overlay && p.netMeter && p.category == ModeCategory::Online);
+
+    Gate g2(gateCfg());
+    in.modeRaw = 5;
+    in.onlineFlagConfigured = true;
+    in.onlineFlag = 1;  // トレーニングの値でもオンラインの印があれば止める
+    p = run(g2, in, 50);
+    CHECK(!p.overlay && !p.trainingWrites);
+    in.onlineFlag.reset();  // 設定したのに読めない
+    p = run(g2, in, 50);
+    CHECK(!p.overlay);
+    in.onlineFlag = 0;
+    p = run(g2, in, 50);
+    CHECK(p.overlay);
+    CHECK(g2.onlineSeenThisSession());
+
+    Gate g3(gateCfg());
+    GateInputs in3;
+    in3.modeRaw = 5;
+    in3.netValueLooksActive = true;
+    p = run(g3, in3, 50);
+    CHECK(!p.overlay);
+    // 一瞬オンラインの印が出たら、また数え直し
+    Gate g4(gateCfg());
+    GateInputs ok;
+    ok.modeRaw = 5;
+    run(g4, ok, 10);
+    GateInputs bad = ok;
+    bad.netValueLooksActive = true;
+    g4.update(bad);
+    p = g4.update(ok);
+    CHECK(!p.overlay);
+}
+
+TEST(gate_duplicate_values_and_allowed_list) {
+    GateConfig c = gateCfg();
+    c.modes.training.push_back(8);  // オンラインの値をトレーニングにも入れてしまった
+    CHECK(c.modes.classify(8) == ModeCategory::Online);
+    CHECK(c.modes.conflicts() == std::vector<int64_t>{8});
+    c.modes.replay.push_back(3);    // 対戦とリプレイの二重登録は不明
+    CHECK(c.modes.classify(3) == ModeCategory::Unknown);
+
+    std::string err;
+    CHECK(parseOverlayAllowed("training,online", &err).empty() && !err.empty());
+    err.clear();
+    CHECK(parseOverlayAllowed("unknown", &err).empty() && !err.empty());
+    err.clear();
+    auto ok = parseOverlayAllowed("training, replay", &err);
+    CHECK(err.empty() && ok.size() == 2);
+
+    GateConfig c2 = gateCfg();
+    c2.overlayAllowed = {ModeCategory::Online, ModeCategory::Training};  // 直接入れても取り除かれる
+    Gate g(c2);
+    GateInputs in;
+    in.modeRaw = 8;
+    CHECK(!run(g, in, 50).overlay);
+}
+
+// ---------------------------------------------------------------- net
+TEST(net_stats) {
+    NetMeter m(10);
+    double t = 0;
+    auto add = [&](std::optional<double> ping, std::optional<double> rb, std::optional<double> peak) { m.add(NetSample{t, ping, rb, peak}); t += 0.5; };
+    add(30, 1, 2); add(60, 2, 5); add(std::nullopt, 0, 0);
+    auto st = m.matchStats();
+    CHECK(st.samples == 3);
+    NEAR(*st.pingAvg, 45); NEAR(*st.pingMin, 30); NEAR(*st.pingMax, 60);
+    NEAR(*st.rollbackAvg, 1); NEAR(*st.rollbackMax, 5);
+    for (int i = 0; i < 100; ++i) add(30, 0, 0);  // 履歴は 10 秒ぶんだけ
+    CHECK(m.history().back().t - m.history().front().t <= 10.0);
+    m.startMatch();
+    CHECK(m.matchStats().samples == 0 && !m.matchStats().pingAvg && !m.history().empty());
+}
+
+// ---------------------------------------------------------------- 段位・カラー
+TEST(online_rank_rules) {
+    // 1級まで: 昇格だけ。相手の段位は問わない。負けると連勝が切れる
+    auto s = rankAfter({2, 0, 0}, 20, true);
+    CHECK(s.rank == 2 && s.ups == 1 && winsToPromote(s) == 1 && lossesToDemote(s) == -1);
+    CHECK(rankAfter(s, 0, false).ups == 0 && rankAfter(s, 0, false).rank == 2);
+    CHECK(rankAfter(s, 0, true).rank == 3 && rankAfter(s, 0, true).ups == 0);
+    // 初段: 勝ちは段位が 2 つ以内の相手だけ。負けても下がらない
+    CHECK(rankAfter({10, 1, 0}, 13, true).ups == 1 && rankAfter({10, 1, 0}, 12, true).ups == 2);
+    CHECK(rankAfter({10, 1, 0}, 12, false).ups == 0 && rankAfter({10, 1, 0}, 12, false).downs == 0);
+    // 2段〜12段: 3 連敗などで降格。離れた相手との試合は何も動かない
+    CHECK(rankAfter({12, 0, 2}, 13, false).rank == 11 && rankAfter({12, 0, 1}, 13, false).downs == 2);
+    const auto far = rankAfter({12, 2, 1}, 20, true);
+    CHECK(far.rank == 12 && far.ups == 2 && far.downs == 1);
+    CHECK(rankAfter({12, 2, 1}, 12, true).rank == 13);
+    // 師範代から上: 勝ちは同じか上の相手だけ。負けは 2 つ下の相手まで。1 つ下に勝つと連敗だけ消える
+    CHECK(rankAfter({22, 1, 2}, 21, true).ups == 1 && rankAfter({22, 1, 2}, 21, true).downs == 0);
+    CHECK(rankAfter({22, 1, 0}, 22, true).ups == 2 && rankAfter({22, 1, 0}, 19, false).downs == 0 && rankAfter({22, 1, 0}, 20, false).downs == 1);
+    CHECK(rankAfter({25, 0, 2}, 22, false).downs == 2 && rankAfter({25, 0, 2}, 23, false).rank == 24 && rankAfter({25, 0, 1}, 25, true).rank == 25);
+    CHECK(winsToPromote({25, 0, 0}) == -1 && rankAfter({5, 0, 0}, 26, true).ups == 1);
+    CHECK(rankScore({12, 0, 0}) == 12 && rankScore({12, 1, 0}) > 12 && rankScore({12, 0, 1}) < 12);
+    // カラー
+    auto c = colorAfter({4, 59, 40}, 4, true);
+    CHECK(c.color == 3 && c.point == 50 && c.games == 41);
+    CHECK(colorScore({4, 60, 0}) == colorScore({3, 50, 0}) && colorScore({4, 40, 0}) == colorScore({5, 50, 0}));
+    c = colorAfter({4, 41, 40}, 4, false);
+    CHECK(c.color == 5 && c.point == 50);
+    c = colorAfter({4, 55, 255}, 3, true);
+    CHECK(c.point == 55 && c.games == 255);
+    CHECK(colorAfter({1, 60, 99}, 1, true).point == 60 && colorAfter({7, 40, 99}, 7, false).color == 7);
+    CHECK(netCharName(4) == "巽 完二" && netCharName(22) == "鳴上 悠（シャドウ）" && netCharName(36) == "天田 乾＆コロマル（シャドウ）" && netCharName(37) == "？");
+}
+
+TEST(online_csv_roundtrip) {
+    MatchRecord m;
+    m.time = "2026-12-26 12:34:56";
+    m.result = MatchRecord::Result::Lose;
+    m.me = 4; m.opp = 23;
+    m.rank0 = {12, 2, 0}; m.rank1 = {12, 0, 1};
+    m.color0 = {3, 51, 80}; m.color1 = {3, 50, 81};
+    m.psr0 = 500; m.psr1 = 492;
+    m.oppRank = 11; m.oppColor = 3; m.oppPsr = 480;
+    m.ping = 48; m.rollback = 1.5;
+    const auto line = matchCsvLine(m);
+    CHECK(splitList(line).size() == splitList(matchCsvHeader()).size());
+    auto r = parseMatchCsv(line + "\r");
+    CHECK(r.has_value());
+    if (r) CHECK(matchCsvLine(*r) == line);
+    m.oppRank = m.oppColor = m.oppPsr = m.opp = -1; m.ping = m.rollback = -1;
+    r = parseMatchCsv(matchCsvLine(m));
+    CHECK(r && r->oppRank == -1 && r->oppPsr == -1 && r->opp == -1 && r->ping < 0 && r->me == 4);
+    CHECK(!parseMatchCsv(matchCsvHeader()) && !parseMatchCsv("") && !parseMatchCsv("a,b,c"));
+}
+
+
+// ---------------------------------------------------------------- hitbox
+TEST(hitbox_projection) {
+    Projection pr;
+    pr.pixelsPerUnit = 1;
+    pr.baseWidth = 1000;
+    pr.groundY = 0.5;
+    Camera cam{0, 0, 1};
+    CharSnapshot c;
+    c.valid = true;
+    c.posX = 100;
+    c.posY = 0;
+    c.facingRight = true;
+    c.boxes.push_back(Box{BoxKind::Hurt, -10, 0, 20, 50});  // 足元から上へ 50
+    c.boxes.push_back(Box{BoxKind::Hit, 20, 10, 30, 10});
+    auto r = projectBoxes(c, 0, cam, pr, 1000, 600);
+    CHECK(r.size() == 2);
+    NEAR(r[0].left, 590); NEAR(r[0].right, 610);
+    NEAR(r[0].top, 250);  NEAR(r[0].bottom, 300);
+    NEAR(r[1].left, 620); NEAR(r[1].right, 650);
+    // 左向き：攻撃判定は左に出る
+    c.facingRight = false;
+    r = projectBoxes(c, 0, cam, pr, 1000, 600);
+    NEAR(r[1].left, 550); NEAR(r[1].right, 580);
+    // ズーム 2 倍・解像度 2 倍
+    c.facingRight = true;
+    cam.zoom = 2;
+    r = projectBoxes(c, 0, cam, pr, 2000, 1200);
+    NEAR(r[0].left, 1000 + (90) * 4); NEAR(r[0].right, 1000 + 110 * 4);
+    NEAR(r[0].top, 600 - 50 * 4);
+    // 判定の y が下向きの場合
+    pr.boxYDown = true;
+    cam.zoom = 1;
+    CharSnapshot d;
+    d.valid = true;
+    d.boxes.push_back(Box{BoxKind::Hurt, 0, -50, 10, 50});  // y=-50（上）から下へ 50
+    r = projectBoxes(d, 1, cam, pr, 1000, 600);
+    NEAR(r[0].top, 250); NEAR(r[0].bottom, 300);
+    // 壊れた値は捨てる
+    d.boxes = {Box{BoxKind::Hurt, NAN, 0, 10, 10}, Box{BoxKind::Hurt, 0, 0, 0, 10}};
+    CHECK(projectBoxes(d, 1, cam, pr, 1000, 600).empty());
+    // 画面外
+    std::vector<ScreenRect> rs = {{-50, 10, -10, 20, BoxKind::Hurt, 0}, {990, 10, 1100, 20, BoxKind::Hurt, 0}};
+    auto cl = clipToScreen(rs, 1000, 600);
+    CHECK(cl.size() == 1);
+    NEAR(cl[0].right, 1000);
+}
+
+// ---------------------------------------------------------------- frame meter
+TEST(frame_meter_block_advantage) {
+    FrameMeter fm(200);
+    // P1: 発生前 4F（0-3）→ 持続 3F（4-6）→ 硬直 10F（7-16）→ 17 から動ける
+    // P2: 4-19 ガード硬直 → 20 から動ける
+    for (int f = 0; f < 30; ++f) {
+        PlayerFrame a, b;
+        if (f <= 3) a.actionable = false;
+        else if (f <= 6) { a.actionable = false; a.hitboxActive = true; }
+        else if (f <= 16) a.actionable = false;
+        if (f >= 4 && f <= 19) { b.actionable = false; b.blockstun = true; }
+        fm.push(a, b);
+    }
+    auto mv = fm.lastMove(0);
+    CHECK(mv.has_value());
+    CHECK(mv->startup == 5);
+    CHECK(mv->active == 3);
+    CHECK(mv->recovery == 10);
+    CHECK(fm.advantage() == 3);
+    const auto& row = fm.row(0);
+    CHECK(row.size() == 30);
+    CHECK(row[0] == FrameKind::Startup && row[4] == FrameKind::Active && row[7] == FrameKind::Recovery &&
+          row[17] == FrameKind::Idle);
+    CHECK(fm.row(1)[4] == FrameKind::Blockstun && fm.row(1)[20] == FrameKind::Idle);
+}
+
+TEST(frame_meter_minus_and_busy) {
+    FrameMeter fm(50);
+    // P1 の技: 発生 3、持続 2、硬直 20。P2 は 8F だけガード硬直 → P1 が -?
+    for (int f = 0; f < 40; ++f) {
+        PlayerFrame a, b;
+        if (f <= 1) a.actionable = false;
+        else if (f <= 3) { a.actionable = false; a.hitboxActive = true; }
+        else if (f <= 23) a.actionable = false;
+        if (f >= 2 && f <= 9) { b.actionable = false; b.blockstun = true; }
+        fm.push(a, b);
+    }
+    CHECK(fm.advantage() == 10 - 24);  // P2 は 10、P1 は 24 から動ける
+    // 攻撃判定の出ない行動（ダッシュなど）は Busy
+    FrameMeter fm2(50);
+    for (int f = 0; f < 10; ++f) {
+        PlayerFrame a, b;
+        a.actionable = f >= 5;
+        fm2.push(a, b);
+    }
+    CHECK(fm2.row(0)[0] == FrameKind::Busy && fm2.row(0)[4] == FrameKind::Busy);
+    CHECK(!fm2.lastMove(0).has_value());
+    // 容量を超えたら古いものから消える
+    for (int i = 0; i < 100; ++i) fm2.push(PlayerFrame{}, PlayerFrame{});
+    CHECK(fm2.row(0).size() == 50);
+}
+
+TEST(damage_tracker) {
+    DamageTracker d;
+    d.push(10000, true);
+    d.push(9000, false);
+    d.push(9000, false);
+    d.push(8500, false);
+    CHECK(d.comboDamage() == 1500 && d.hitsInCombo() == 2 && d.lastHitDamage() == 500);
+    d.push(8500, true);  // 動けるようになった＝コンボ終わり
+    CHECK(d.lastComboDamage() == 1500 && d.bestComboDamage() == 1500);
+    d.push(8000, false);
+    d.push(10000, false);  // 体力回復（トレーニング）
+    CHECK(d.lastComboDamage() == 500 && d.bestComboDamage() == 1500);
+    d.push(std::nullopt, false);  // 読めないフレームは無視
+    d.push(9900, false);
+    CHECK(d.comboDamage() == 100);
+}
+
+// ---------------------------------------------------------------- 結合（偽のゲーム）
+struct FakeGame {
+    FakeMemory m;
+    static constexpr uint64_t MAIN = 0x140000000ull;
+    static constexpr uint64_t P1 = 0x200000000ull, P2 = 0x200001000ull;
+    static constexpr uint64_t BOXES = 0x210000000ull;  // ここから判定の配列
+    static constexpr uint64_t DATA = MAIN + 0x100000, ROOM = MAIN + 0x110000, MATCH = MAIN + 0x130000, PENDING = MAIN + 0x140000;  // オンラインの戦績など
+    std::string ini = R"(
+[mode]
+address = $main+0x1000
+training = 5
+replay = 6
+offline_versus = 3
+online = 8, 9
+menu = 0
+online_flag = $main+0x1004
+debounce_frames = 2
+[net]
+sample_hz = 60
+[online]
+data = $main+0x100000
+session = $main+0x110000
+match = $main+0x130000
+ping = $main+0x1008
+pending = $main+0x140000
+[players]
+p1 = $main+0x2000, 0
+p2 = $main+0x2008, 0
+pos_x = 0x10:i32
+pos_y = 0x14:i32
+facing = 0x18:i32
+facing_right_value = 0
+hp = 0x1C:i32
+actionable = 0x20:u32&0x1
+hitstun = 0x24:i32==1
+blockstun = 0x24:i32==2
+[boxes]
+hurt_ptr = 0x40:u64
+hurt_count = 0x48:i32
+hit_ptr = 0x50:u64
+hit_count = 0x58:i32
+stride = 0x10
+x = 0x0:f32
+y = 0x4:f32
+w = 0x8:f32
+h = 0xC:f32
+[camera]
+x = $main+0x3000
+x_type = f32
+y = $main+0x3004
+y_type = f32
+zoom = $main+0x3008
+zoom_type = f32
+[hitbox]
+pixels_per_unit = 1
+base_width = 1920
+ground_y = 0.8
+[training]
+)";
+    FakeGame() {
+        m.set<int32_t>(MAIN + 0x1000, 5);
+        m.set<int32_t>(MAIN + 0x1004, 0);
+        m.set<int32_t>(MAIN + 0x1008, -1);  // ping（-1 = 測っていない）
+        m.set<int32_t>(MAIN + 0x100C, 0);   // ロールバック
+        for (int i = 0; i < 0x2F00; ++i) m.set<uint8_t>(DATA + i, 0);
+        m.set<int32_t>(MATCH + 0x240, 0);
+        m.set<int32_t>(MATCH + 0x2D4, 0);
+        m.set<int32_t>(MATCH + 0x2DC, 0);
+        m.set<uint64_t>(MAIN + 0x2000, P1);
+        m.set<uint64_t>(MAIN + 0x2008, P2);
+        m.set<float>(MAIN + 0x3000, 0.f);
+        m.set<float>(MAIN + 0x3004, 0.f);
+        m.set<float>(MAIN + 0x3008, 1.f);
+        setChar(P1, -200, 0, 0, 11000);
+        setChar(P2, 200, 0, 1, 11000);
+    }
+    void setChar(uint64_t base, int x, int y, int facing, int hp) {
+        m.set<int32_t>(base + 0x10, x);
+        m.set<int32_t>(base + 0x14, y);
+        m.set<int32_t>(base + 0x18, facing);
+        m.set<int32_t>(base + 0x1C, hp);
+        m.set<uint32_t>(base + 0x20, 1);
+        m.set<int32_t>(base + 0x24, 0);
+        uint64_t arr = BOXES + (base - P1);
+        m.set<uint64_t>(base + 0x40, arr);
+        m.set<int32_t>(base + 0x48, 1);
+        m.set<float>(arr + 0, -20.f); m.set<float>(arr + 4, 0.f);
+        m.set<float>(arr + 8, 40.f);  m.set<float>(arr + 12, 120.f);
+        m.set<uint64_t>(base + 0x50, arr + 0x100);
+        m.set<int32_t>(base + 0x58, 0);
+    }
+};
+
+// 判定の配列を読んだ回数を数えるメモリ
+struct CountingMemory : IMemory {
+    const FakeMemory& inner;
+    mutable int boxReads = 0;
+    explicit CountingMemory(const FakeMemory& m) : inner(m) {}
+    bool read(uint64_t a, void* o, size_t n) const override {
+        if (a >= FakeGame::BOXES && a < FakeGame::BOXES + 0x100000) ++boxReads;
+        // キャラのデータのうち判定のポインタ・個数（0x40〜0x5F）を読んだ回数も数える
+        for (uint64_t base : {FakeGame::P1, FakeGame::P2})
+            if (a >= base + 0x40 && a < base + 0x60) ++boxReads;
+        return inner.read(a, o, n);
+    }
+    uint64_t moduleBase(const std::string& s) const override { return inner.moduleBase(s); }
+    int pointerSize() const override { return inner.pointerSize(); }
+};
+
+static void dummyMenuToggleOn(Controller& c) {
+    c.onAction(Action::ToggleDummy);  // メニューを開く
+    c.onMenuKey(MenuKey::K5);             // 1 行目: オン・オフ
+    c.onAction(Action::ToggleDummy);  // 閉じる
+}
+
+static Controller makeController(const FakeGame& g, std::vector<std::string>* warn) {
+    auto ini = Ini::parse(g.ini);
+    auto layout = GameLayout::fromIni(ini, warn);
+    auto s = Settings::fromIni(ini, warn);
+    return Controller(s, layout);
+}
+
+TEST(integration_training_draws_online_never_reads_boxes) {
+    FakeGame g;
+    std::vector<std::string> warn;
+    Controller c = makeController(g, &warn);
+    for (auto& w : warn) std::printf("  warn: %s\n", w.c_str());
+    CHECK(warn.empty());
+    CountingMemory cm(g.m);
+    double t = 0;
+    for (int i = 0; i < 5; ++i) { c.tick(cm, t, 1920, 1080); t += 1.0 / 60; }
+    CHECK(c.perm().overlay);
+    CHECK(c.perm().category == ModeCategory::Training);
+    CHECK(c.rects().size() == 2);
+    CHECK(c.origins().size() == 2);
+    // P1 の喰らい判定: x = -200-20 .. -200+20 → 画面 960-220 .. 960-180, y: 864-120 .. 864
+    if (c.rects().size() == 2) {
+        NEAR(c.rects()[0].left, 740); NEAR(c.rects()[0].right, 780);
+        NEAR(c.rects()[0].top, 744);  NEAR(c.rects()[0].bottom, 864);
+    }
+    CHECK(cm.boxReads > 0);
+
+    // オンラインへ（モードの値がオンライン）
+    g.m.set<int32_t>(FakeGame::MAIN + 0x1000, 8);
+    g.m.set<int32_t>(FakeGame::MATCH + 0x2D4, 1);
+    g.m.set<int32_t>(FakeGame::MAIN + 0x1008, 48);  // ping
+    g.m.set<int32_t>(FakeGame::MAIN + 0x100C, 2);
+    cm.boxReads = 0;
+    for (int i = 0; i < 120; ++i) { c.tick(cm, t, 1920, 1080); t += 1.0 / 60; }
+    CHECK(!c.perm().overlay);
+    CHECK(c.rects().empty());
+    CHECK(cm.boxReads == 0);  // 判定は読みもしない
+    CHECK(c.online().battle() && c.net().matchStats().samples > 50);
+    NEAR(*c.net().matchStats().pingAvg, 48);
+    NEAR(*c.net().matchStats().rollbackAvg, 2);
+    CHECK(g.m.writes == 0);  // オンラインでは何も書かない
+
+    // トレーニングの値に戻っても、対戦の状態が「接続中」なら出さない
+    g.m.set<int32_t>(FakeGame::MAIN + 0x1000, 5);
+    for (int i = 0; i < 30; ++i) { c.tick(cm, t, 1920, 1080); t += 1.0 / 60; }
+    CHECK(!c.perm().overlay);
+    CHECK(cm.boxReads == 0);
+    // 接続が切れて、オンラインの印も 0 なら、また出せる
+    g.m.set<int32_t>(FakeGame::MATCH + 0x2D4, 0);
+    for (int i = 0; i < 5; ++i) { c.tick(cm, t, 1920, 1080); t += 1.0 / 60; }
+    CHECK(c.perm().overlay);
+    // オンラインの印が立てば止まる
+    g.m.set<int32_t>(FakeGame::MAIN + 0x1004, 1);
+    c.tick(cm, t, 1920, 1080);
+    CHECK(!c.perm().overlay && c.rects().empty());
+    // パネルの文字が作れる
+    CHECK(!c.panelLines().empty());
+}
+
+TEST(online_match_recorded) {
+    FakeGame g;
+    std::vector<std::string> warn;
+    Controller c = makeController(g, &warn);
+    CHECK(warn.empty());
+    constexpr uint64_t D = FakeGame::DATA, R = FakeGame::ROOM, Q = FakeGame::MATCH, ME = 0x220000000ull, OPP = 0x220001000ull;
+    double t = 0;
+    auto run = [&](int n) { for (int i = 0; i < n; ++i) { c.tick(g.m, t, 1920, 1080, &g.m); t += 1.0 / 60; } };
+    auto has = [&](const std::string& what) { for (auto& l : c.panelLines()) if (l.find(what) != std::string::npos) return true; return false; };
+    c.online().setClock("2026-12-26 12:00:00");
+    // トレーニングでは何も出さない
+    run(60);
+    CHECK(!c.onlineView() && !c.online().loaded() && !has("ping") && !has("段位"));
+    // メニュー: まだ読み込まれていない → 読み込まれたら戦績が出る。読み込みは試合として数えない
+    g.m.set<int32_t>(FakeGame::MAIN + 0x1000, 0);
+    run(60);
+    CHECK(c.onlineView() && !c.online().loaded() && has("オンラインに入ると"));
+    const uint64_t me = D + 0x140 * 4;  // 完二
+    g.m.set<uint8_t>(D + 0x20, 4); g.m.set<uint8_t>(D + 0x21, 59); g.m.set<uint8_t>(D + 0x22, 80);
+    g.m.set<uint16_t>(D + 0x34, 12); g.m.set<int16_t>(D + 0x38, 2);
+    g.m.set<uint16_t>(me + 0x7C + 2 * 1, 9); g.m.set<uint16_t>(me + 0xDC + 2 * 1, 5); g.m.set<uint16_t>(me + 0x174, 500);
+    run(60);
+    CHECK(c.online().loaded() && c.online().log().empty());
+    auto k = c.online().card();
+    CHECK(k.rank == "3段" && k.rankSub == "昇格まで あと 1 連勝 / 降格まで あと 3 連敗");
+    CHECK(k.color == "黄緑（59 ポイント）" && k.colorSub == "同じ色の相手に あと 1 勝で黄 / あと 19 敗で緑");
+    CHECK(k.ranks.size() == 1 && k.colors.size() == 1 && k.recent.empty());
+    CHECK(k.foot == "巽 完二  PSR 500  ランクマ 9 戦 5 勝（56%）");
+    // ランクマッチ（自分は 2P 側。相手は 花村 のシャドウ、3段、黄緑）
+    g.m.set<uint64_t>(R + 0x18978, ME); g.m.set<uint64_t>(R + 0x189B0, OPP); g.m.set<uint64_t>(R + 0x189B8, ME);
+    for (int i = 0; i < 0x80; ++i) { g.m.set<uint8_t>(ME + i, 0); g.m.set<uint8_t>(OPP + i, 0); }
+    g.m.set<uint32_t>(ME + 0x38, 3); g.m.set<uint32_t>(OPP + 0x38, 2);
+    g.m.set<uint8_t>(OPP + 0x65, 12); g.m.set<uint8_t>(OPP + 0x66, 4); g.m.set<uint16_t>(OPP + 0x74, 480);
+    g.m.set<uint8_t>(R + 0x6A27, 1); g.m.set<uint8_t>(R + 0x6A29, 1);
+    g.m.set<int32_t>(FakeGame::MAIN + 0x1000, 8); g.m.set<int32_t>(Q + 0x2D4, 1);
+    g.m.set<int32_t>(FakeGame::MAIN + 0x1008, 48);
+    // 毎フレームのロールバック: 今のフレーム 100、届いていない一番古いフレーム 96
+    g.m.set<uint64_t>(FakeGame::PENDING, 0x230000000ull); g.m.set<uint64_t>(FakeGame::PENDING + 8, 4); g.m.set<uint8_t>(FakeGame::PENDING + 0x2D, 0);
+    g.m.set<uint64_t>(0x230000000ull, 0x230000100ull); g.m.set<int32_t>(0x23000011Cull, 96);
+    g.m.set<uint16_t>(R + 0x1839C, 100); g.m.set<int32_t>(R + 0x183CC, 1);
+    run(120);
+    CHECK(c.online().battle() && has("ping: 48 ms") && has("ロールバック: 4 F") && has("段位: 3段") && has("相手: 3段 / 黄緑  PSR 480"));
+    CHECK(has("勝つと 4段 に昇格・カラーが黄に / 負けると 降格まで あと 2・カラー -1"));
+    // 勝って値が変わる（書きかけの 1 回だけの値は拾わない）
+    g.m.set<int32_t>(Q + 0x2D4, 0);
+    g.m.set<int32_t>(FakeGame::MAIN + 0x1000, 0);
+    g.m.set<uint16_t>(me + 0x7C + 2 * 23, 1); g.m.set<uint16_t>(me + 0xDC + 2 * 23, 1);
+    run(1);
+    CHECK(c.online().log().empty());
+    g.m.set<uint16_t>(D + 0x34, 13); g.m.set<int16_t>(D + 0x38, 0); g.m.set<uint8_t>(D + 0x20, 3); g.m.set<uint8_t>(D + 0x21, 50); g.m.set<uint8_t>(D + 0x22, 81);
+    g.m.set<uint16_t>(me + 0x174, 508); g.m.set<uint32_t>(D + 0x2C, 3);
+    run(60);
+    CHECK(c.online().log().size() == 1);
+    auto fresh = c.online().takeMatches();
+    CHECK(fresh.size() == 1 && c.online().takeMatches().empty());
+    CHECK(fresh.size() == 1 && matchCsvLine(fresh[0]) ==
+          "2026-12-26 12:00:00,ランクマッチ,勝ち,巽 完二,花村 陽介（シャドウ）,3段,2,0,4段,0,0,黄緑,59,80,黄,50,81,500,508,3段,黄緑,480,48,4.0");
+    k = c.online().card();
+    CHECK(k.ranks.size() == 2 && k.colors.size() == 2 && k.recent.size() == 1);
+    CHECK(k.recent.size() == 1 && k.recent[0].sub == "昇格 3段→4段 / カラー 黄緑→黄 / PSR 508（+8）");
+    CHECK(k.foot.find("3 連勝中") != std::string::npos);
+    // 対戦していないのに値が変わっても記録しない。0 に戻っても（オンラインを抜けた）前の値を残す
+    g.m.set<uint16_t>(me + 0x7C + 2 * 23, 2);
+    run(60);
+    CHECK(c.online().log().size() == 1);
+    for (int i = 0; i < 0x2F00; ++i) g.m.set<uint8_t>(D + i, 0);
+    run(60);
+    CHECK(c.online().loaded() && c.online().card().rank == "4段");
+    // 観戦は対戦に数えないが、安全ゲートには効く
+    g.m.set<int32_t>(FakeGame::MAIN + 0x1000, 5); g.m.set<int32_t>(Q + 0x2D4, 1); g.m.set<int32_t>(Q + 0x2DC, 2);
+    run(60);
+    CHECK(!c.online().battle() && c.online().connected() && !c.perm().overlay);
+    // F4 で消える。オフラインの対戦・リプレイでも出ない
+    g.m.set<int32_t>(Q + 0x2D4, 0); g.m.set<int32_t>(FakeGame::MAIN + 0x1000, 0);
+    run(5);
+    CHECK(c.onlineView());
+    c.onAction(Action::ToggleNet);
+    CHECK(!c.onlineView());
+    c.onAction(Action::ToggleNet);
+    for (int mode : {3, 5, 6}) { g.m.set<int32_t>(FakeGame::MAIN + 0x1000, mode); run(5); CHECK(!c.onlineView()); }
+    CHECK(g.m.writes == 0);
+    // 記録を読み直しても同じ推移になる
+    Controller c2 = makeController(g, nullptr);
+    c2.online().loadLog("\xEF\xBB\xBF" + matchCsvHeader() + "\r\n" + matchCsvLine(fresh[0]) + "\r\nこわれた行\r\n");
+    CHECK(c2.online().log().size() == 1 && c2.online().log()[0].rank1.rank == 13);
+}
+
+TEST(online_player_match_and_graph) {
+    // プレイヤーマッチ: 番号札の段位と PSR は 0 のまま。ゲームが受け取った相手の戦績から読む
+    FakeGame g;
+    Controller c = makeController(g, nullptr);
+    constexpr uint64_t D = FakeGame::DATA, R = FakeGame::ROOM, Q = FakeGame::MATCH, ME = 0x220000000ull, OPP = 0x220001000ull, LOAD = 0x220002000ull, P = R + 0x189E8;
+    double t = 0;
+    auto run = [&](int n) { for (int i = 0; i < n; ++i) { c.tick(g.m, t, 1920, 1080, &g.m); t += 1.0 / 60; } };
+    auto has = [&](const std::string& what) { for (auto& l : c.panelLines()) if (l.find(what) != std::string::npos) return true; return false; };
+    g.m.set<uint8_t>(D + 0x20, 2); g.m.set<uint8_t>(D + 0x21, 53); g.m.set<uint8_t>(D + 0x22, 255); g.m.set<uint16_t>(D + 0x34, 23);
+    g.m.set<uint64_t>(R + 0x18978, ME); g.m.set<uint64_t>(R + 0x189B0, ME); g.m.set<uint64_t>(R + 0x189B8, OPP);
+    for (int i = 0; i < 0x80; ++i) { g.m.set<uint8_t>(ME + i, 0); g.m.set<uint8_t>(OPP + i, 0); }
+    g.m.set<uint32_t>(ME + 0x38, 2); g.m.set<uint32_t>(OPP + 0x38, 3); g.m.set<uint8_t>(OPP + 0x66, 2);
+    g.m.set<uint8_t>(R + 0x6A27 + 0xF, 10); g.m.set<uint8_t>(R + 0x6A29 + 0xF, 0);
+    g.m.set<uint64_t>(P + 0x68C0, LOAD); g.m.set<int32_t>(LOAD + 8, 0);
+    g.m.set<uint16_t>(P + 0x34, 13); g.m.set<uint16_t>(P + 0x140 * 10 + 0x174, 217);
+    g.m.set<int32_t>(FakeGame::MAIN + 0x1000, 8); g.m.set<int32_t>(Q + 0x240, 1); g.m.set<int32_t>(Q + 0x2D4, 1);
+    run(60);
+    CHECK(c.online().battle() && has("相手: 橙") && !has("初級") && !has("PSR"));  // 届く前は、分からないものを出さない
+    g.m.set<int32_t>(LOAD + 8, 4);
+    run(60);
+    CHECK(has("相手: 4段 / 橙  PSR 217"));
+    // F4: 全部 → グラフなし → 出さない → 全部。グラフの有無は設定に残す
+    CHECK(c.view().net && c.view().netGraph);
+    c.onAction(Action::ToggleNet);
+    auto ini = c.takeToolIni();
+    CHECK(c.view().net && !c.view().netGraph && has("相手") && ini.size() == 1 && ini[0].section == "online" && ini[0].key == "graph" && ini[0].value == "false");
+    c.onAction(Action::ToggleNet);
+    CHECK(!c.view().net && !has("相手") && c.takeToolIni().empty());
+    c.onAction(Action::ToggleNet);
+    ini = c.takeToolIni();
+    CHECK(c.view().net && c.view().netGraph && ini.size() == 1 && ini[0].value == "true");
+    // 対戦していないときは、入・切だけ
+    g.m.set<int32_t>(Q + 0x2D4, 0); g.m.set<int32_t>(FakeGame::MAIN + 0x1000, 0);
+    run(5);
+    c.onAction(Action::ToggleNet);
+    CHECK(!c.view().net && c.view().netGraph);
+    c.onAction(Action::ToggleNet);
+    CHECK(c.view().net && c.takeToolIni().empty());
+    g.ini += "\n[online]\ngraph = false\n";
+    CHECK(!makeController(g, nullptr).view().netGraph);
+    CHECK(g.m.writes == 0);
+}
+
+TEST(online_card_shows_neighbours) {
+    // 推移のグラフの目盛り: 今の段位・カラーのすぐ上とすぐ下が、勝ち負けの途中でも必ず範囲に入り、上下の順も正しい
+    FakeGame g;
+    Controller c = makeController(g, nullptr);
+    constexpr uint64_t D = FakeGame::DATA;
+    double t = 0;
+    auto show = [&](int rank, int ups, int downs, int color, int point) {
+        g.m.set<uint16_t>(D + 0x34, static_cast<uint16_t>(rank));
+        g.m.set<uint8_t>(D + 0x20, static_cast<uint8_t>(color)); g.m.set<uint8_t>(D + 0x21, static_cast<uint8_t>(point)); g.m.set<uint8_t>(D + 0x22, 80);
+        g.m.set<int16_t>(D + 0x38, static_cast<int16_t>(ups)); g.m.set<int16_t>(D + 0x3A, static_cast<int16_t>(downs));
+        for (int i = 0; i < 60; ++i) { c.tick(g.m, t, 1920, 1080, &g.m); t += 1.0 / 60; }
+        return c.online().card();
+    };
+    auto y = [](const OnlineCard::Scale& s, const std::string& name) {  // 0 = 下の端、1 = 上の端。出ていなければ -1
+        for (auto& k : s.ticks) if (k.name == name && k.y >= s.lo && k.y <= s.hi) return (k.y - s.lo) / (s.hi - s.lo);
+        return -1.0;
+    };
+    g.m.set<int32_t>(FakeGame::MAIN + 0x1000, 0);
+    auto k = show(23, 1, 0, 2, 53);  // 師範、昇格まであと 5 連勝。橙 53 ポイント
+    CHECK(k.rank == "師範" && k.rankSub == "昇格まで あと 5 連勝 / 降格まで あと 3 連敗" && k.color == "橙（53 ポイント）");
+    CHECK(y(k.rankScale, "師範代") >= 0 && y(k.rankScale, "師範代") < y(k.rankScale, "師範") && y(k.rankScale, "師範") < y(k.rankScale, "王者"));
+    CHECK(y(k.colorScale, "黄") >= 0 && y(k.colorScale, "黄") < y(k.colorScale, "橙") && y(k.colorScale, "橙") < y(k.colorScale, "赤"));
+    for (int r = 0; r < 26; ++r)
+        for (int way = 0; way < 3; ++way) {
+            k = show(r, way == 1 ? 1 : 0, way == 2 ? 2 : 0, 1 + r % 7, way == 0 ? 50 : way == 1 ? 59 : 41);
+            for (int n : {r - 1, r, r + 1}) if (n >= 0 && n < 26) CHECK(y(k.rankScale, skillRankName(n)) >= 0);
+            for (int n : {r % 7, r % 7 + 1, r % 7 + 2}) if (n >= 1 && n <= 7) CHECK(y(k.colorScale, netColorName(n)) >= 0);
+            CHECK(k.rankScale.ticks[0].name == std::string(skillRankName(r)) && k.colorScale.ticks[0].name == std::string(netColorName(1 + r % 7)));
+        }
+}
+
+TEST(input_log_results) {
+    InputLog l;
+    InputObs o;
+    o.state = "CmnActStand";
+    auto step = [&](int n = 1) { for (int i = 0; i < n; ++i) { for (int& b : o.buffer) b = std::max(0, b - 1); ++o.stateTime; l.push(o); } };
+    auto press = [&](int i) { for (int& b : o.buffer) b = std::max(0, b - 1); ++o.stateTime; o.buffer[i] = 4; l.push(o); };
+    step(3);
+    CHECK(l.entries().empty());
+    // その場で出た技
+    o.dir = 2;
+    press(0);
+    CHECK(l.entries().size() == 1 && l.entries()[0].result == InputLog::Result::Waiting && l.entries()[0].text() == "2A");
+    o.state = "NmlAtk2A"; o.stateTime = -1; step();
+    CHECK(l.entries()[0].result == InputLog::Result::Out && l.entries()[0].waited == 1);
+    // コマンドつき。硬直の終わりに 3F 先行で出た
+    step(5);
+    o.dir = 6; o.command = "236";
+    press(1); o.command = ""; step(2);
+    CHECK(l.entries()[0].result == InputLog::Result::Waiting && l.entries()[0].text() == "236B");
+    o.state = "Atk236B"; o.stateTime = -1; step();
+    CHECK(l.entries()[0].result == InputLog::Result::Out && l.entries()[0].waited == 3);
+    // 早すぎて出なかった
+    o.dir = 5;
+    press(2); step(8);
+    CHECK(l.entries()[0].result == InputLog::Result::Lost && l.entries()[0].text() == "5C");
+    // 移動や立ちは「出た」に数えない。避けは数える
+    press(0); press(1);  // 1F ずれた同時押し
+    CHECK(l.entries()[0].buttons == "AB" && l.entries().size() == 4);
+    o.state = "CmnActStand"; o.stateTime = -1; step();
+    CHECK(l.entries()[0].result == InputLog::Result::Waiting);
+    o.state = "CmnActSurinuke"; o.stateTime = -1; step();
+    CHECK(l.entries()[0].result == InputLog::Result::Out);
+    // 同じ技の出し直し（名前が同じでも経過時間が戻る）
+    o.state = "NmlAtk5A"; o.stateTime = 10; step();
+    press(0);
+    o.stateTime = -1; step();
+    CHECK(l.entries()[0].result == InputLog::Result::Out);
+    // ヒットストップ中（残りが減らない）は待ち続ける
+    press(3);
+    for (int i = 0; i < 20; ++i) l.push(o);
+    CHECK(l.entries()[0].result == InputLog::Result::Waiting);
+    for (int i = 0; i < 12; ++i) { press(i % 2); step(4); }
+    CHECK(l.entries().size() <= 6);
+    UiWindow w; l.addRows(w);
+    CHECK(w.rows.size() == 2 && w.rows[0].label == "入力");
+    l.clear();
+    CHECK(l.entries().empty());
+
+    // 読み取り: 向きで表が変わる
+    FakeMemory m;
+    std::vector<std::string> warn;
+    auto c = InputLogConfig::fromIni(Ini::parse("[input]\nbuffers = 0x100\ncommands = 0x200\nside = 0x80\nside_stride = 0x40\nstate_name = 0x10\nstate_time = 0x84\n"
+                                                "direction_base = 0x20\ndirection_step = 2\nnames = 623:0x3 236:0x2, x\n"), &warn);
+    CHECK(warn.size() == 1 && c.list.size() == 2 && c.configured());
+    const uint64_t B = 0x10000;
+    for (int i = 0; i < 0x300; ++i) m.set<uint8_t>(B + i, 0);
+    m.set<int32_t>(B + 0x80, 1); m.set<int32_t>(B + 0x84, 7); m.set<int32_t>(B + 0x104, 3);
+    m.set<uint8_t>(B + 0x10, 'N');
+    m.set<uint8_t>(B + 0x200 + 3, 1);
+    m.set<uint8_t>(B + 0x240 + 2, 1); m.set<uint8_t>(B + 0x240 + 0x20 + 2 * 5, 1);
+    auto r = InputLog::read(m, B, c);
+    CHECK(r && r->command == "236" && r->dir == 6 && r->buffer[1] == 3 && r->state == "N" && r->stateTime == 7);
+    m.set<int32_t>(B + 0x80, 0);
+    r = InputLog::read(m, B, c);
+    CHECK(r && r->command == "623" && r->dir == 5);
+    CHECK(!InputLog::read(m, 0, c) && !InputLog::read(m, 0x900000, c));
+}
+
+// 押し合い判定・投げ間合い・無敵の種類・コンボの補正（P4U2 と同じ並び: 判定のデータは左向き、向き 0 = 右）
+TEST(integration_push_throw_invuln_combo) {
+    FakeGame g;
+    std::string text = g.ini + R"(
+[push]
+width = 0x60:i32
+up = 0x64:i32
+down = 0x68:i32
+front = 0x6C:i32
+low = 0x70:u32&0x4
+crouch = 0x70:u32&0x1
+wide = 0x70:u32&0x80
+throw_range = 0x74:i32
+[combo]
+points = 0x78:i32
+rate_table = $main+0x4000
+stun_table = $main+0x4100
+entries = 4
+step = 100
+)";
+    text = Ini::setValue(text, "players", "invuln", "0x70:u32&0x80000, 0x7C:i32<0");
+    text = Ini::setValue(text, "players", "invuln_throw", "0x80:i32>0");
+    text = Ini::setValue(text, "players", "invuln_point", "0x84:i32>0");
+    text = Ini::setValue(text, "hitbox", "boxes_face_left", "true");
+    std::vector<std::string> warn;
+    Ini ini = Ini::parse(text);
+    auto layout = GameLayout::fromIni(ini, &warn);
+    auto st = Settings::fromIni(ini, &warn);
+    CHECK(warn.empty());
+    CHECK(layout.push.configured() && layout.combo.configured());
+    for (uint64_t p : {FakeGame::P1, FakeGame::P2}) {
+        g.m.set<int32_t>(p + 0x60, 100); g.m.set<int32_t>(p + 0x64, 200); g.m.set<int32_t>(p + 0x68, 0); g.m.set<int32_t>(p + 0x6C, 10);
+        g.m.set<uint32_t>(p + 0x70, 0); g.m.set<int32_t>(p + 0x74, -1); g.m.set<int32_t>(p + 0x78, 0); g.m.set<int32_t>(p + 0x7C, 0);
+        g.m.set<int32_t>(p + 0x80, 0); g.m.set<int32_t>(p + 0x84, 0);
+    }
+    const int rate[4] = {100, 80, 60, 40}, stun[4] = {0, 0, 2, 99999999};
+    for (int i = 0; i < 4; ++i) { g.m.set<int32_t>(FakeGame::MAIN + 0x4000 + i * 4, rate[i]); g.m.set<int32_t>(FakeGame::MAIN + 0x4100 + i * 4, stun[i]); }
+    // 左向きのデータ: 前（左）に 30、後ろに 10
+    const uint64_t arr = FakeGame::BOXES;
+    for (uint64_t a : {arr, arr + (FakeGame::P2 - FakeGame::P1)}) g.m.set<float>(a, -30.f);
+
+    Controller c(st, layout);
+    double t = 0;
+    auto run = [&] { t += 1.0 / 60; c.tick(g.m, t, 1920, 1080); };
+    for (int i = 0; i < 5; ++i) run();
+    auto find = [&](int player, BoxKind k) -> const ScreenRect* {
+        for (auto& r : c.rects()) if (r.player == player && r.kind == k) return &r;
+        return nullptr;
+    };
+    // 1P（X -200・右向き）: 前は右。喰らい判定は -10〜+30、押し合いは -50〜+60
+    auto* hurt = find(0, BoxKind::Hurt);
+    auto* push = find(0, BoxKind::Push);
+    CHECK(hurt && push);
+    if (!hurt || !push) return;
+    NEAR(hurt->left, 960 - 200 - 10); NEAR(hurt->right, 960 - 200 + 30);
+    NEAR(push->left, 960 - 200 - 50); NEAR(push->right, 960 - 200 + 60);
+    NEAR(push->bottom, 1080 * 0.8); NEAR(push->top, 1080 * 0.8 - 200);
+    // 2P（X +200・左向き）は左右が逆
+    push = find(1, BoxKind::Push);
+    CHECK(push);
+    if (push) { NEAR(push->left, 960 + 200 - 60); NEAR(push->right, 960 + 200 + 50); }
+    CHECK(!find(0, BoxKind::Throw));
+    // しゃがみは 8 割、寝ていると 1/4、幅 2 倍
+    g.m.set<uint32_t>(FakeGame::P1 + 0x70, 1); run();
+    push = find(0, BoxKind::Push); CHECK(push); if (push) NEAR(push->bottom - push->top, 160);
+    g.m.set<uint32_t>(FakeGame::P1 + 0x70, 5); run();
+    push = find(0, BoxKind::Push); CHECK(push); if (push) NEAR(push->bottom - push->top, 50);
+    g.m.set<uint32_t>(FakeGame::P1 + 0x70, 0x80); run();
+    push = find(0, BoxKind::Push); CHECK(push); if (push) NEAR(push->right - push->left, 220);
+    g.m.set<uint32_t>(FakeGame::P1 + 0x70, 0);
+    // 投げ間合い: 攻撃判定が出ていて、距離の上限がある技だけ。押し合い判定の両側に広がる
+    g.m.set<int32_t>(FakeGame::P1 + 0x74, 40000); run();
+    CHECK(!find(0, BoxKind::Throw));
+    g.m.set<int32_t>(FakeGame::P1 + 0x58, 1); g.m.set<float>(arr + 0x100, 0.f); g.m.set<float>(arr + 0x104, 0.f); g.m.set<float>(arr + 0x108, 10.f); g.m.set<float>(arr + 0x10C, 10.f); run();
+    auto* thr = find(0, BoxKind::Throw);
+    CHECK(thr);
+    if (thr) { NEAR(thr->left, 960 - 200 - 50 - 40); NEAR(thr->right, 960 - 200 + 60 + 40); }
+    CHECK(find(0, BoxKind::Hit));
+    g.m.set<int32_t>(FakeGame::P1 + 0x58, 0); g.m.set<int32_t>(FakeGame::P1 + 0x74, -1);
+    // 壊れた大きさは描かない
+    g.m.set<int32_t>(FakeGame::P1 + 0x60, 900000); run();
+    CHECK(!find(0, BoxKind::Push) && find(0, BoxKind::Hurt));
+    g.m.set<int32_t>(FakeGame::P1 + 0x60, 100);
+    // 無敵の種類
+    g.m.set<int32_t>(FakeGame::P2 + 0x80, 5); run();
+    CHECK(c.frame().players[1].frame.invulnerable == kInvThrow);
+    CHECK(c.frameMeter().invulnRow(1).back() == kInvThrow && c.frameMeter().invulnRow(0).back() == 0);
+    push = find(1, BoxKind::Push); CHECK(push && push->inv == kInvThrow);
+    g.m.set<int32_t>(FakeGame::P2 + 0x7C, -5); g.m.set<int32_t>(FakeGame::P2 + 0x84, 1); run();
+    CHECK(c.frame().players[1].frame.invulnerable == (kInvAll | kInvThrow | kInvPoint));
+    hurt = find(1, BoxKind::Hurt); CHECK(hurt && (hurt->inv & kInvAll));
+    g.m.set<int32_t>(FakeGame::P2 + 0x7C, 0); g.m.set<uint32_t>(FakeGame::P2 + 0x70, 0x80000); g.m.set<int32_t>(FakeGame::P2 + 0x80, 0); g.m.set<int32_t>(FakeGame::P2 + 0x84, 0); run();
+    CHECK(c.frame().players[1].frame.invulnerable == kInvAll);
+    g.m.set<uint32_t>(FakeGame::P2 + 0x70, 0); run();
+    // 補正: 食らっている側の値で表を引く。終わっても直前の値が残る
+    auto panel = [&] { std::string s; for (auto& l : c.panelLines()) s += l + "\n"; return s; };
+    CHECK(panel().find("コンボ補正") == std::string::npos);
+    g.m.set<int32_t>(FakeGame::P2 + 0x24, 1); g.m.set<uint32_t>(FakeGame::P2 + 0x20, 0); g.m.set<int32_t>(FakeGame::P2 + 0x78, 250); run();
+    CHECK(panel().find("コンボ補正: 60%") != std::string::npos && panel().find("のけぞり -2F") != std::string::npos);
+    g.m.set<int32_t>(FakeGame::P2 + 0x78, 90000); run();
+    CHECK(panel().find("コンボ補正: 40%") != std::string::npos && panel().find("つながらない") != std::string::npos);
+    g.m.set<int32_t>(FakeGame::P2 + 0x24, 0); g.m.set<uint32_t>(FakeGame::P2 + 0x20, 1); g.m.set<int32_t>(FakeGame::P2 + 0x78, 0); run();
+    CHECK(panel().find("コンボ補正: 40%") != std::string::npos && panel().find("直前のコンボ") != std::string::npos);
+    CHECK(c.frame().players[1].combo && c.frame().players[1].combo->rate == 100);
+}
+
+TEST(integration_calibration) {
+    FakeGame g;
+    Controller c = makeController(g, nullptr);
+    double t = 0;
+    for (int i = 0; i < 5; ++i) { c.tick(g.m, t, 1920, 1080); t += 1.0 / 60; }
+    float before = c.rects()[0].left;
+    c.onAction(Action::CalibRight);  // 合わせ込みモードでなければ何も起きない
+    c.tick(g.m, t, 1920, 1080);
+    NEAR(c.rects()[0].left, before);
+    c.onAction(Action::CalibToggle);
+    c.onAction(Action::CalibRight);
+    c.onAction(Action::CalibRight);
+    c.tick(g.m, t, 1920, 1080);
+    NEAR(c.rects()[0].left, before + 4);
+    auto vals = c.projectionIniValues();
+    CHECK(vals.size() == 5 && vals[1].first == "offset_x" && vals[1].second == "4");
+    // オンラインになったら合わせ込みも効かない
+    g.m.set<int32_t>(FakeGame::MAIN + 0x1000, 8);
+    c.tick(g.m, t, 1920, 1080);
+    c.onAction(Action::CalibRight);
+    CHECK(c.projectionIniValues()[1].second == "4");
+}
+
+TEST(integration_bad_layout_values_are_safe) {
+    FakeGame g;
+    g.m.set<int32_t>(FakeGame::P1 + 0x48, 100000);  // 判定の個数が異常
+    Controller c = makeController(g, nullptr);
+    for (int i = 0; i < 5; ++i) c.tick(g.m, i / 60.0, 1920, 1080);
+    CHECK(c.perm().overlay);
+    CHECK(c.rects().size() == 1);  // P1 は描かず、P2 だけ
+    // 間違った書き方の設定は警告になる
+    std::vector<std::string> warn;
+    auto ini = Ini::parse("[players]\npos_x = 0x10\n[mode]\naddress = $main+\noverlay_allowed = online\n");
+    GameLayout::fromIni(ini, &warn);
+    Settings::fromIni(ini, &warn);
+    CHECK(warn.size() == 3);
+}
+
+TEST(camera_zoom_inverse) {
+    FakeGame g;
+    g.m.set<float>(FakeGame::MAIN + 0x3008, 1.25f);
+    auto ini = Ini::parse(g.ini);
+    GameReader plain(GameLayout::fromIni(ini, nullptr));
+    auto f1 = plain.read(g.m, false);
+    CHECK(f1.camera.has_value());
+    if (f1.camera) NEAR(f1.camera->zoom, 1.25);
+    auto ini2 = Ini::parse(g.ini + "\n[camera]\nzoom_inverse = true\n");
+    GameReader inv(GameLayout::fromIni(ini2, nullptr));
+    auto f2 = inv.read(g.m, false);
+    CHECK(f2.camera.has_value());
+    if (f2.camera) NEAR(f2.camera->zoom, 0.8);
+}
+
+TEST(entities_active_and_owner) {
+    FakeGame g;
+    const uint64_t LIST = 0x220000000ull, E1 = 0x230000000ull, E2 = 0x230001000ull;
+    g.m.set<uint64_t>(FakeGame::MAIN + 0x4000, LIST);
+    g.m.set<uint64_t>(LIST + 0, FakeGame::P1);
+    g.m.set<uint64_t>(LIST + 8, E1);
+    g.m.set<uint64_t>(LIST + 16, E2);
+    for (uint64_t e : {E1, E2}) {
+        g.setChar(e, 0, 0, 0, 0);
+        uint64_t arr = 0x240000000ull + (e - E1);
+        g.m.set<uint64_t>(e + 0x50, arr);
+        g.m.set<int32_t>(e + 0x58, 1);
+        g.m.set<float>(arr + 0, 0.f); g.m.set<float>(arr + 4, 0.f);
+        g.m.set<float>(arr + 8, 10.f); g.m.set<float>(arr + 12, 10.f);
+        g.m.set<uint64_t>(e + 0x60, FakeGame::P1);
+    }
+    g.m.set<uint32_t>(E1 + 0x68, 1);  // E1 は使われている
+    g.m.set<uint32_t>(E2 + 0x68, 0);  // E2 は終わったもの（古い判定が残っている）
+    std::string base = g.ini + "\n[entities]\nlist = $main+0x4000, 0\ncount = 3\n";
+    {
+        GameReader r(GameLayout::fromIni(Ini::parse(base), nullptr));
+        auto f = r.read(g.m, true);
+        CHECK(f.entities.size() == 2);            // 印が無ければ全部読む（従来どおり）
+        CHECK(!f.players[0].frame.hitboxActive);  // 持ち主を設定していなければ数えない
+    }
+    {
+        std::vector<std::string> warn;
+        GameReader r(GameLayout::fromIni(Ini::parse(base + "active = 0x68:u32&0x1\nowner = 0x60:u64\n"), &warn));
+        CHECK(warn.empty());
+        auto f = r.read(g.m, true);
+        CHECK(f.entities.size() == 1);
+        CHECK(f.players[0].frame.hitboxActive);
+        CHECK(!f.players[1].frame.hitboxActive);
+        g.m.set<uint32_t>(E1 + 0x68, 0);
+        auto f2 = r.read(g.m, true);
+        CHECK(f2.entities.empty());
+        CHECK(!f2.players[0].frame.hitboxActive);
+        auto f3 = r.read(g.m, false);              // 判定を読まないときはオブジェクトも読まない
+        CHECK(f3.entities.empty());
+    }
+}
+
+TEST(dummy_slots_parse_and_pick) {
+    std::string err;
+    auto v = parseDummySlots("1:50, 2:25 ,4", &err);
+    CHECK(err.empty());
+    CHECK(v.size() == 3);
+    if (v.size() == 3) { CHECK(v[0] == std::make_pair(1, 50)); CHECK(v[1] == std::make_pair(2, 25)); CHECK(v[2] == std::make_pair(4, 1)); }
+    auto bad = parseDummySlots("6, 0:3, 2:x, 3", &err);
+    CHECK(!err.empty());
+    CHECK(bad.size() == 1);
+    std::mt19937 rng(1);
+    DummyTrigger t;
+    t.slots = {{3, 1}};
+    for (int i = 0; i < 20; ++i) CHECK(pickDummySlot(t, rng) == 3);
+    t.chance = 0;
+    CHECK(!pickDummySlot(t, rng));
+    t.chance = 50;
+    t.slots = {{1, 1}, {2, 3}};
+    int none = 0, one = 0, two = 0;
+    for (int i = 0; i < 4000; ++i) {
+        auto r = pickDummySlot(t, rng);
+        if (!r) ++none; else if (*r == 1) ++one; else if (*r == 2) ++two;
+    }
+    CHECK(none > 1700 && none < 2300);
+    CHECK(two > one * 2);  // 重み 3:1
+}
+
+TEST(dummy_watcher_events) {
+    DummyConfig c;
+    c.wakeup.slots = {{1, 1}};
+    c.guard.slots = {{2, 1}};
+    c.hit.slots = {{3, 1}};
+    DummyWatcher w;
+    auto obs = [](bool act, bool hit, bool blk, bool wake) {
+        DummyObs o; o.valid = true; o.actionable = act; o.hitstun = hit; o.blockstun = blk; o.wakeupState = wake; return o;
+    };
+    CHECK(w.step(obs(true, false, false, false), c) == DummyEvent::None);
+    for (int i = 0; i < 5; ++i) CHECK(w.step(obs(false, false, true, false), c) == DummyEvent::None);
+    CHECK(w.step(obs(true, false, false, false), c) == DummyEvent::Guard);   // 動けるようになった瞬間
+    CHECK(w.step(obs(true, false, false, false), c) == DummyEvent::None);    // 続けては出さない
+    for (int i = 0; i < 5; ++i) w.step(obs(false, true, false, false), c);
+    CHECK(w.step(obs(true, false, false, false), c) == DummyEvent::Hit);
+    // のけぞり → ダウン → 受け身。ダウンが優先
+    for (int i = 0; i < 3; ++i) w.step(obs(false, true, false, false), c);
+    for (int i = 0; i < 3; ++i) w.step(obs(false, true, false, true), c);
+    for (int i = 0; i < 3; ++i) w.step(obs(false, false, false, true), c);
+    CHECK(w.step(obs(true, false, false, false), c) == DummyEvent::Wakeup);
+    // 技を出して戻っただけ（のけぞり・ガードなし）では何もしない
+    for (int i = 0; i < 5; ++i) w.step(obs(false, false, false, false), c);
+    CHECK(w.step(obs(true, false, false, false), c) == DummyEvent::None);
+    // 設定の無い場面は出さない
+    c.hit.slots.clear();
+    for (int i = 0; i < 5; ++i) w.step(obs(false, true, false, false), c);
+    CHECK(w.step(obs(true, false, false, false), c) == DummyEvent::None);
+    // 遅らせる
+    c.guard.delay = 2;
+    for (int i = 0; i < 5; ++i) w.step(obs(false, false, true, false), c);
+    CHECK(w.step(obs(true, false, false, false), c) == DummyEvent::None);
+    CHECK(w.step(obs(true, false, false, false), c) == DummyEvent::None);
+    CHECK(w.step(obs(true, false, false, false), c) == DummyEvent::Guard);
+    // 待っている間にまた固められたら取り消す
+    for (int i = 0; i < 5; ++i) w.step(obs(false, false, true, false), c);
+    CHECK(w.step(obs(true, false, false, false), c) == DummyEvent::None);
+    for (int i = 0; i < 5; ++i) CHECK(w.step(obs(false, false, true, false), c) == DummyEvent::None);
+    CHECK(w.step(obs(true, false, false, false), c) == DummyEvent::None);
+    CHECK(w.step(obs(true, false, false, false), c) == DummyEvent::None);
+    CHECK(w.step(obs(true, false, false, false), c) == DummyEvent::Guard);
+    // 読めなくなったら忘れる
+    for (int i = 0; i < 5; ++i) w.step(obs(false, false, true, false), c);
+    DummyObs bad; CHECK(w.step(bad, c) == DummyEvent::None);
+    CHECK(w.step(obs(true, false, false, false), c) == DummyEvent::None);
+}
+
+TEST(integration_dummy_actions_training_only) {
+    FakeGame g;
+    g.ini += "\n[dummy]\nplay_state = $main+0x5000\nplay_slot = $main+0x5004\nguard_slots = 2\n"
+             "wakeup_slots = 4\nstate_name = 0x100\nwakeup_states = CmnActDown, CmnActUkemi\n";
+    const uint64_t ST = FakeGame::MAIN + 0x5000, SL = FakeGame::MAIN + 0x5004;
+    g.m.set<int32_t>(ST, 0);
+    g.m.set<int32_t>(SL, 0);
+    std::vector<std::string> warn;
+    Controller c = makeController(g, &warn);
+    for (auto& w : warn) std::printf("  warn: %s\n", w.c_str());
+    CHECK(warn.empty());
+    double t = 0;
+    auto run = [&](int n) { for (int i = 0; i < n; ++i) { c.tick(g.m, t, 1920, 1080, &g.m); t += 1.0 / 60; } };
+    auto guardOnce = [&]() {
+        g.m.set<uint32_t>(FakeGame::P2 + 0x20, 0); g.m.set<int32_t>(FakeGame::P2 + 0x24, 2); run(5);
+        g.m.set<uint32_t>(FakeGame::P2 + 0x20, 1); g.m.set<int32_t>(FakeGame::P2 + 0x24, 0); run(1);
+    };
+    run(5);
+    CHECK(c.perm().trainingWrites);
+    // 初期値はオフ: 何も書かない
+    g.m.writes = 0;
+    guardOnce();
+    CHECK(g.m.writes == 0);
+    dummyMenuToggleOn(c);
+    CHECK(c.dummyOn());
+    guardOnce();
+    CHECK(g.m.get<int32_t>(SL) == 1);  // メモリー2 は 0 始まりで 1
+    CHECK(g.m.get<int32_t>(ST) == 3);
+    CHECK(c.dummyFired() == 1);
+    // 起き上がり（ステート名で判定）
+    g.m.set<int32_t>(ST, 0);
+    for (size_t i = 0; i < 40; ++i) g.m.set<uint8_t>(FakeGame::P2 + 0x100 + i, 0);
+    const char down[] = "CmnActDownFront";
+    for (size_t i = 0; i < sizeof down; ++i) g.m.set<uint8_t>(FakeGame::P2 + 0x100 + i, static_cast<uint8_t>(down[i]));
+    g.m.set<uint32_t>(FakeGame::P2 + 0x20, 0); g.m.set<int32_t>(FakeGame::P2 + 0x24, 1); run(5);
+    const char stand[] = "CmnActStand\0\0\0\0";
+    for (size_t i = 0; i < sizeof stand; ++i) g.m.set<uint8_t>(FakeGame::P2 + 0x100 + i, static_cast<uint8_t>(stand[i]));
+    g.m.set<uint32_t>(FakeGame::P2 + 0x20, 1); g.m.set<int32_t>(FakeGame::P2 + 0x24, 0); run(1);
+    CHECK(g.m.get<int32_t>(SL) == 3);
+    CHECK(g.m.get<int32_t>(ST) == 3);
+    // 録画中（2）なら触らない
+    g.m.set<int32_t>(ST, 2);
+    g.m.writes = 0;
+    guardOnce();
+    CHECK(g.m.writes == 0);
+    CHECK(g.m.get<int32_t>(ST) == 2);
+    // リプレイ・オンラインでは書かない
+    g.m.set<int32_t>(ST, 0);
+    g.m.set<int32_t>(FakeGame::MAIN + 0x1000, 6);
+    run(5);
+    CHECK(!c.perm().trainingWrites);
+    g.m.writes = 0;
+    guardOnce();
+    CHECK(g.m.writes == 0);
+    g.m.set<int32_t>(FakeGame::MAIN + 0x1000, 9);
+    run(5);
+    guardOnce();
+    CHECK(g.m.writes == 0);
+    // writer を渡さなければ書かない
+    g.m.set<int32_t>(FakeGame::MAIN + 0x1000, 5);
+    for (int i = 0; i < 5; ++i) { c.tick(g.m, t, 1920, 1080); t += 1.0 / 60; }
+    g.m.writes = 0;
+    g.m.set<uint32_t>(FakeGame::P2 + 0x20, 0); g.m.set<int32_t>(FakeGame::P2 + 0x24, 2);
+    for (int i = 0; i < 5; ++i) { c.tick(g.m, t, 1920, 1080); t += 1.0 / 60; }
+    g.m.set<uint32_t>(FakeGame::P2 + 0x20, 1); g.m.set<int32_t>(FakeGame::P2 + 0x24, 0);
+    c.tick(g.m, t, 1920, 1080);
+    CHECK(g.m.writes == 0);
+}
+
+TEST(dummy_command_parse_and_mirror) {
+    std::string err;
+    auto dp = parseDummyCommand("623C", &err);
+    CHECK(dp && *dp == (std::vector<uint16_t>{6, 2, 3 | 0x40, 5}));
+    auto a = parseDummyCommand("5a", &err);
+    CHECK(a && *a == (std::vector<uint16_t>{5 | 0x10, 5}));
+    // 方向が 1 つだけの技は、どのフレームでもその方向が入っている（2A が 5A にならない）
+    for (auto [cmd, d] : {std::pair{"2A", 2}, {"1B", 1}, {"3C", 3}, {"6D", 6}, {"4CD", 4}, {"8A", 8}}) {
+        auto one = parseDummyCommand(cmd, &err);
+        CHECK(one.has_value());
+        for (uint16_t v : buildCommandFrames(*one, true, 50)) CHECK((v & 0x0F) == d);
+    }
+    auto down = buildCommandFrames(*parseDummyCommand("2B", &err), true, 4);
+    CHECK(down == (std::vector<uint16_t>{2 | 0x20, 2, 2 | 0x20, 2}));   // ボタンは押し直す
+    auto fwd = buildCommandFrames(*parseDummyCommand("6A", &err), false, 2);
+    CHECK(fwd == (std::vector<uint16_t>{4 | 0x10, 4}));
+    auto ab = parseDummyCommand("AB", &err);
+    CHECK(ab && *ab == (std::vector<uint16_t>{5 | 0x30, 5}));
+    auto sd = parseDummyCommand("236236D", &err);
+    CHECK(sd && sd->size() == 7 && (*sd)[5] == (6 | 0x80));
+    CHECK(!parseDummyCommand("623", &err));
+    CHECK(!parseDummyCommand("C623", &err));
+    CHECK(!parseDummyCommand("62x3C", &err));
+    CHECK(!parseDummyCommand("0C", &err));
+    auto f = buildCommandFrames(*dp, false, 9);
+    CHECK(f == (std::vector<uint16_t>{4, 2, 1 | 0x40, 5, 4, 2, 1 | 0x40, 5, 4}));
+    auto r = buildCommandFrames(*dp, true, 5);
+    CHECK(r == (std::vector<uint16_t>{6, 2, 3 | 0x40, 5, 6}));
+}
+
+TEST(dummy_director_mash) {
+    DummyConfig c;
+    c.playState = AddrExpr::parse("$main+0x10");
+    c.playSlot = AddrExpr::parse("$main+0x14");
+    c.recordData = AddrExpr::parse("$main+0x100");
+    c.guard.commands = {{"623C", 1}};
+    c.wakeup.slots = {{1, 1}};
+    std::mt19937 rng(3);
+    DummyDirector d;
+    auto obs = [](bool act, bool hit, bool blk, bool wake, bool face = true, bool move = false) {
+        DummyObs o; o.valid = true; o.actionable = act; o.hitstun = hit; o.blockstun = blk;
+        o.wakeupState = wake; o.facingRight = face; o.moveStarted = move; return o;
+    };
+    CHECK(d.step(obs(true, false, false, false), c, rng).kind == DummyOrder::None);
+    auto o1 = d.step(obs(false, false, true, false), c, rng);  // ガード硬直に入った瞬間から入力を流す
+    CHECK(o1.kind == DummyOrder::StartMash && o1.command == "623C" && o1.event == DummyEvent::Guard);
+    CHECK(d.mashing());
+    CHECK(d.step(obs(false, false, true, false), c, rng).kind == DummyOrder::None);
+    auto o2 = d.step(obs(false, false, true, false, false), c, rng);  // 向きが変わった
+    CHECK(o2.kind == DummyOrder::StartMash && !o2.facingRight);
+    auto o3 = d.step(obs(false, false, false, false, false, true), c, rng);  // 1F 目に技が出た
+    CHECK(o3.kind == DummyOrder::StopMash && o3.fired);
+    CHECK(!d.mashing());
+    // 動ける隙間ができてから技が出た場合も止める
+    d.step(obs(true, false, false, false), c, rng);
+    CHECK(d.step(obs(false, false, true, false), c, rng).kind == DummyOrder::StartMash);
+    CHECK(d.step(obs(true, false, false, false), c, rng).kind == DummyOrder::None);
+    CHECK(d.step(obs(true, false, false, false), c, rng).kind == DummyOrder::None);
+    auto o4 = d.step(obs(false, false, false, false, true, true), c, rng);
+    CHECK(o4.kind == DummyOrder::StopMash && o4.fired);
+    // 出ないまま 30F 過ぎたらやめる
+    CHECK(d.step(obs(false, false, true, false), c, rng).kind == DummyOrder::StartMash);
+    DummyOrder last;
+    int n = 0;
+    for (; n < 40; ++n) { last = d.step(obs(true, false, false, false), c, rng); if (last.kind != DummyOrder::None) break; }
+    CHECK(last.kind == DummyOrder::StopMash && !last.fired);
+    CHECK(n > 25 && n < 35);
+    // のけぞりの設定は無い → 連続入力しない。ガード中にのけぞったら止める
+    CHECK(d.step(obs(false, false, true, false), c, rng).kind == DummyOrder::StartMash);
+    auto o5 = d.step(obs(false, true, false, false), c, rng);
+    CHECK(o5.kind == DummyOrder::StopMash);
+    // そのままダウン → 起き上がりはスロット 1（動けるようになった瞬間）
+    CHECK(d.step(obs(false, false, false, true), c, rng).kind == DummyOrder::None);
+    auto o6 = d.step(obs(true, false, false, false), c, rng);
+    CHECK(o6.kind == DummyOrder::PlaySlot && o6.slot == 1 && o6.event == DummyEvent::Wakeup);
+    // record_data が無ければコマンドは使わない
+    c.recordData = AddrExpr{};
+    d.reset();
+    d.step(obs(true, false, false, false), c, rng);
+    CHECK(d.step(obs(false, false, true, false), c, rng).kind == DummyOrder::None);
+    CHECK(d.step(obs(true, false, false, false), c, rng).kind == DummyOrder::None);
+}
+
+TEST(integration_dummy_command_writes_and_restores) {
+    FakeGame g;
+    g.ini += "\n[dummy]\nplay_state = $main+0x5000\nplay_slot = $main+0x5004\nguard_commands = 236A\n"
+             "state_name = 0x100\nrecord_data = $main+0x8000\nrecord_stride = 0x12D4\nrecord_frames = 2400\ncommand_slot = 5\n";
+    const uint64_t ST = FakeGame::MAIN + 0x5000, SL = FakeGame::MAIN + 0x5004;
+    const uint64_t REC5 = FakeGame::MAIN + 0x8000 + 4 * 0x12D4;
+    g.m.set<int32_t>(ST, 0);
+    g.m.set<int32_t>(SL, 0);
+    for (int i = 0; i < 0x12D4; ++i) g.m.set<uint8_t>(REC5 + i, static_cast<uint8_t>(i * 7));
+    for (int i = 0; i < 40; ++i) g.m.set<uint8_t>(FakeGame::P2 + 0x100 + i, 0);
+    const char stand[] = "CmnActStand\0\0\0\0\0\0\0\0\0";
+    for (size_t i = 0; i < sizeof stand; ++i) g.m.set<uint8_t>(FakeGame::P2 + 0x100 + i, static_cast<uint8_t>(stand[i]));
+    std::vector<std::string> warn;
+    Controller c = makeController(g, &warn);
+    for (auto& w : warn) std::printf("  warn: %s\n", w.c_str());
+    CHECK(warn.empty());
+    double t = 0;
+    auto run = [&](int n) { for (int i = 0; i < n; ++i) { c.tick(g.m, t, 1920, 1080, &g.m); t += 1.0 / 60; } };
+    run(5);
+    dummyMenuToggleOn(c);
+    CHECK(c.dummyOn());
+    g.m.set<uint32_t>(FakeGame::P2 + 0x20, 0); g.m.set<int32_t>(FakeGame::P2 + 0x24, 2);
+    run(1);
+    // 2P は左向き: 236A は 214A に入れ替えて書く
+    CHECK(g.m.get<int32_t>(REC5 + 16) == 2399);
+    CHECK(g.m.get<uint16_t>(REC5 + 20) == 2);
+    CHECK(g.m.get<uint16_t>(REC5 + 22) == 1);
+    CHECK(g.m.get<uint16_t>(REC5 + 24) == (4 | 0x10));
+    CHECK(g.m.get<uint16_t>(REC5 + 26) == 5);
+    CHECK(g.m.get<uint16_t>(REC5 + 28) == 2);
+    CHECK(g.m.get<uint8_t>(REC5 + 5) == static_cast<uint8_t>(5 * 7));  // 先頭 16 バイトは元のまま
+    CHECK(g.m.get<int32_t>(SL) == 4);
+    CHECK(g.m.get<int32_t>(ST) == 3);
+    // ゲームが再生を止めたら、もう一度始める
+    g.m.set<int32_t>(ST, 0);
+    run(1);
+    CHECK(g.m.get<int32_t>(ST) == 3);
+    // 技が出た: 止めて、録画スロットを元に戻す
+    const char sp[] = "SpecialWalkA";
+    for (size_t i = 0; i < sizeof sp; ++i) g.m.set<uint8_t>(FakeGame::P2 + 0x100 + i, static_cast<uint8_t>(sp[i]));
+    g.m.set<int32_t>(FakeGame::P2 + 0x24, 0);
+    run(1);
+    CHECK(g.m.get<int32_t>(ST) == 0);
+    bool same = true;
+    for (int i = 0; i < 0x12D4; ++i) same &= g.m.get<uint8_t>(REC5 + i) == static_cast<uint8_t>(i * 7);
+    CHECK(same);
+    CHECK(c.dummyFired() == 1);
+    // オフにしたら途中でも戻す
+    for (size_t i = 0; i < sizeof stand; ++i) g.m.set<uint8_t>(FakeGame::P2 + 0x100 + i, static_cast<uint8_t>(stand[i]));
+    g.m.set<uint32_t>(FakeGame::P2 + 0x20, 1); run(2);
+    g.m.set<uint32_t>(FakeGame::P2 + 0x20, 0); g.m.set<int32_t>(FakeGame::P2 + 0x24, 2); run(1);
+    CHECK(g.m.get<int32_t>(ST) == 3);
+    dummyMenuToggleOn(c);
+    CHECK(!c.dummyOn());
+    run(1);
+    CHECK(g.m.get<int32_t>(ST) == 0);
+    same = true;
+    for (int i = 0; i < 0x12D4; ++i) same &= g.m.get<uint8_t>(REC5 + i) == static_cast<uint8_t>(i * 7);
+    CHECK(same);
+    // オンラインでは書かない
+    dummyMenuToggleOn(c);
+    g.m.set<uint32_t>(FakeGame::P2 + 0x20, 1); g.m.set<int32_t>(FakeGame::P2 + 0x24, 0); run(2);
+    g.m.set<int32_t>(FakeGame::MAIN + 0x1000, 9);
+    run(5);
+    g.m.writes = 0;
+    g.m.set<uint32_t>(FakeGame::P2 + 0x20, 0); g.m.set<int32_t>(FakeGame::P2 + 0x24, 2); run(3);
+    CHECK(g.m.writes == 0);
+}
+
+TEST(dummy_menu_edit_and_save) {
+    DummyConfig c;
+    c.playState = AddrExpr::parse("$main+0x10");
+    c.playSlot = AddrExpr::parse("$main+0x14");
+    c.recordData = AddrExpr::parse("$main+0x100");
+    bool on = false;
+    DummyMenu m;
+    CHECK(!m.handle(MenuKey::K6, c, on));  // 閉じているときは何もしない
+    m.handle(MenuKey::Toggle, c, on);
+    CHECK(m.open());
+    CHECK(m.handle(MenuKey::K5, c, on) && on);  // 1 行目: オン・オフ
+    m.handle(MenuKey::K2, c, on);              // 起き上がり 行動1
+    CHECK(m.handle(MenuKey::K6, c, on));
+    CHECK(c.wakeup.slots == (std::vector<std::pair<int, int>>{{1, 1}}));
+    // 手入力: 6 2 3 C
+    m.handle(MenuKey::K5, c, on);
+    CHECK(m.editing());
+    for (auto k : {MenuKey::K6, MenuKey::K2, MenuKey::K3, MenuKey::BtnC, MenuKey::K1}) m.handle(k, c, on);  // ボタンの後の方向は無視
+    CHECK(m.handle(MenuKey::Enter, c, on));
+    CHECK(!m.editing());
+    CHECK(c.wakeup.slots.empty());
+    CHECK(c.wakeup.commands == (std::vector<std::pair<std::string, int>>{{"623C", 1}}));
+    // ボタンの無い入力は決定できない
+    m.handle(MenuKey::K5, c, on);
+    m.handle(MenuKey::K2, c, on);
+    CHECK(!m.handle(MenuKey::Enter, c, on));
+    CHECK(m.editing());
+    m.handle(MenuKey::K0, c, on);
+    CHECK(!m.editing() && m.open());
+    // 行動2 にメモリー2、割合 70:30
+    m.handle(MenuKey::K2, c, on);
+    m.handle(MenuKey::K6, c, on); m.handle(MenuKey::K6, c, on);
+    m.handle(MenuKey::K2, c, on);
+    m.handle(MenuKey::K6, c, on); m.handle(MenuKey::K6, c, on);
+    CHECK(c.wakeup.slots == (std::vector<std::pair<int, int>>{{2, 30}}));
+    CHECK(c.wakeup.commands == (std::vector<std::pair<std::string, int>>{{"623C", 70}}));
+    // 確率・遅らせる
+    m.handle(MenuKey::K2, c, on);
+    m.handle(MenuKey::K4, c, on);
+    CHECK(c.wakeup.chance == 90);
+    m.handle(MenuKey::K2, c, on);
+    m.handle(MenuKey::K6, c, on); m.handle(MenuKey::K6, c, on);
+    CHECK(c.wakeup.delay == 2);
+    m.handle(MenuKey::K2, c, on);
+    m.handle(MenuKey::K6, c, on); m.handle(MenuKey::K9, c, on);
+    CHECK(c.wakeup.delay == 2 && c.wakeup.delayRandom == 11);
+    CHECK(c.wakeup.describe().find("2～13F") != std::string::npos);
+    auto vals = DummyMenu::iniValues(c);
+    bool sawCmd = false, sawSlot = false;
+    for (auto& [k, v] : vals) {
+        if (k == "wakeup_commands") sawCmd = v == "623C:70";
+        if (k == "wakeup_slots") sawSlot = v == "2:30";
+    }
+    CHECK(sawCmd && sawSlot);
+    // 保存した値を読み直すと同じになる
+    std::string text = "[dummy]\nwakeup_slots = 1\n";
+    for (auto& [k, v] : vals) text = Ini::setValue(text, "dummy", k, v);
+    auto c2 = DummyConfig::fromIni(Ini::parse(text), nullptr);
+    CHECK(c2.wakeup.commands == c.wakeup.commands && c2.wakeup.slots == c.wakeup.slots);
+    CHECK(c2.wakeup.chance == 90 && c2.wakeup.delay == 2);
+    CHECK(!m.lines(c, on).empty());
+    m.handle(MenuKey::K0, c, on);
+    CHECK(!m.open());
+}
+
+TEST(dummy_menu_pad_capture) {
+    DummyConfig c;
+    c.playState = AddrExpr::parse("$main+0x10");
+    c.playSlot = AddrExpr::parse("$main+0x14");
+    c.recordData = AddrExpr::parse("$main+0x100");
+    bool on = false;
+    DummyMenu m;
+    constexpr uint32_t UP = 1, R = 2, DN = 4, L = 8, A = 0x1000, B = 0x2000, C = 0x4000, D = 0x8000, BD = 0x20000,
+                       ACD = 0x200000, START = 0x1000000, SEL = 0x2000000;
+    auto feed = [&](std::initializer_list<uint32_t> gs) { bool changed = false; for (uint32_t g : gs) changed |= m.capture(g, c); return changed; };
+    auto first = [&] { return c.wakeup.commands.empty() ? std::string("-") : c.wakeup.commands[0].first; };
+    m.handle(MenuKey::Toggle, c, on);
+    CHECK(!feed({A, 0}));                             // 入力中でなければ何もしない
+    m.handle(MenuKey::Down, c, on);
+    m.handle(MenuKey::Enter, c, on);
+    CHECK(m.editing());
+    // 入力を始めた A を押しっぱなし → 離す。これは技に数えない
+    CHECK(!feed({A, A, 0}));
+    CHECK(m.editing());
+    // 236C: 同じ向きを何フレーム入れても 1 回
+    CHECK(!feed({DN, DN, DN | R, DN | R, R, R, R | C, R | C}));
+    CHECK(m.editing());                               // 離すまで決まらない
+    CHECK(feed({R}));
+    CHECK(!m.editing() && first() == "236C");
+    // 623D（6 のあとニュートラルをはさむ）
+    m.handle(MenuKey::Enter, c, on);
+    CHECK(feed({0, R, 0, DN, DN | R, DN | R | D, 0}) && first() == "623D");
+    // 1 フレームずれた同時押し、ボタンのあとの方向は足さない
+    m.handle(MenuKey::Enter, c, on);
+    CHECK(!feed({0, D, D | B, B, B | L}));
+    CHECK(feed({L}) && first() == "BD");
+    // 同時押しボタンと、バーストのボタン
+    m.handle(MenuKey::Enter, c, on);
+    CHECK(feed({0, BD, 0}) && first() == "BD");
+    m.handle(MenuKey::Enter, c, on);
+    CHECK(feed({0, ACD, 0}) && first() == "ACD");
+    // 左・上・斜め
+    m.handle(MenuKey::Enter, c, on);
+    CHECK(feed({0, L, L | DN, DN, DN | R, R, R | UP, UP | A, 0}) && first() == "4123698A");
+    // SELECT: 消す → もう一度でやめる。前の設定は残る
+    m.handle(MenuKey::Enter, c, on);
+    CHECK(!feed({0, DN, SEL, 0}));
+    CHECK(m.editing());
+    CHECK(!feed({START, 0, SEL}));
+    CHECK(!m.editing() && first() == "4123698A" && m.open());
+    // キーボード: 方向と A〜D、空で消すとやめる
+    m.handle(MenuKey::Enter, c, on);
+    for (auto k : {MenuKey::K2, MenuKey::K3, MenuKey::K6, MenuKey::BtnB, MenuKey::BtnA, MenuKey::BtnB}) m.handle(k, c, on);
+    CHECK(m.handle(MenuKey::Enter, c, on) && first() == "236AB");
+    m.handle(MenuKey::Enter, c, on);
+    m.handle(MenuKey::K2, c, on);
+    m.handle(MenuKey::Backspace, c, on);
+    CHECK(m.editing());
+    m.handle(MenuKey::Backspace, c, on);
+    CHECK(!m.editing() && m.open() && first() == "236AB");
+    // 即バーストの行
+    m.handle(MenuKey::Up, c, on); m.handle(MenuKey::Up, c, on);
+    CHECK(m.handle(MenuKey::Enter, c, on) && c.burst == 100);
+    CHECK(m.handle(MenuKey::Left, c, on) && c.burst == 90);
+    CHECK(m.handle(MenuKey::Enter, c, on) && c.burst == 0);
+    CHECK(m.handle(MenuKey::Right, c, on) && c.burst == 10);
+    bool saved = false;
+    for (auto& [k, v] : DummyMenu::iniValues(c)) saved |= k == "burst_chance" && v == "10";
+    CHECK(saved);
+    CHECK(DummyConfig::fromIni(Ini::parse("[dummy]\nburst_chance = 10\n"), nullptr).burst == 10);
+    CHECK(DummyConfig::fromIni(Ini::parse("[dummy]\n"), nullptr).burst == 0);
+    CHECK(DummyConfig::fromIni(Ini::parse("[dummy]\nburst_chance = 300\n"), nullptr).burst == 0);
+}
+
+TEST(dummy_director_burst) {
+    DummyConfig c;
+    c.playState = AddrExpr::parse("$main+0x10");
+    c.playSlot = AddrExpr::parse("$main+0x14");
+    c.recordData = AddrExpr::parse("$main+0x100");
+    c.burst = 100;
+    std::mt19937 rng(3);
+    auto obs = [](bool act, bool hit, bool blk = false, bool wake = false, bool burst = false) {
+        DummyObs o; o.valid = true; o.actionable = act; o.hitstun = hit; o.blockstun = blk; o.wakeupState = wake; o.burstState = burst; return o;
+    };
+    {   // 食らった最初のフレームで入力を始め、バーストが出たら止める
+        DummyDirector d;
+        CHECK(d.step(obs(true, false), c, rng).kind == DummyOrder::None);
+        auto a = d.step(obs(false, true), c, rng);
+        CHECK(a.kind == DummyOrder::StartMash && a.command == "ACD" && a.event == DummyEvent::Burst);
+        CHECK(d.mashing());
+        CHECK(d.step(obs(false, true), c, rng).kind == DummyOrder::None);
+        auto b = d.step(obs(false, false, false, false, true), c, rng);
+        CHECK(b.kind == DummyOrder::StopMash && b.fired && b.event == DummyEvent::Burst);
+        CHECK(!d.mashing());
+        for (int i = 0; i < 20; ++i) CHECK(d.step(obs(false, false, false, false, true), c, rng).kind == DummyOrder::None);
+        CHECK(d.step(obs(true, false), c, rng).kind == DummyOrder::None);
+    }
+    {   // 出せないとき: 決まった時間でやめ、同じコンボでは入れ直さない。次のコンボではまた試す
+        DummyDirector d;
+        CHECK(d.step(obs(false, true), c, rng).kind == DummyOrder::StartMash);
+        int n = 0;
+        DummyOrder last;
+        for (; n < 200; ++n) { last = d.step(obs(false, true), c, rng); if (last.kind != DummyOrder::None) break; }
+        CHECK(last.kind == DummyOrder::StopMash && !last.fired && n == c.burstWindow);
+        for (int i = 0; i < 100; ++i) CHECK(d.step(obs(false, true), c, rng).kind == DummyOrder::None);
+        CHECK(d.step(obs(true, false), c, rng).kind == DummyOrder::None);
+        CHECK(d.step(obs(false, true), c, rng).kind == DummyOrder::StartMash);
+        // 硬直が終わったらすぐ止める（動けるときに A+C+D が残ると、別のバーストが出てしまう）
+        auto e = d.step(obs(true, false), c, rng);
+        CHECK(e.kind == DummyOrder::StopMash && !e.fired);
+        CHECK(!d.mashing());
+    }
+    {   // 紫電一閃のような、バーストできない技からのコンボ: その間は入れず、できるようになった瞬間に入れる
+        auto locked = obs(false, true);
+        locked.burstReady = false;
+        DummyConfig h = c;
+        h.hit.commands = {{"236A", 1}};
+        DummyDirector d;
+        CHECK(d.step(locked, h, rng).command == "236A");         // できない間は「くらい後の行動」
+        for (int i = 0; i < 100; ++i) CHECK(d.step(locked, h, rng).kind == DummyOrder::None);
+        CHECK(d.step(obs(false, true), h, rng).command == "ACD");
+        CHECK(d.step(locked, h, rng).kind == DummyOrder::StopMash);  // 入れている途中でできなくなったら、すぐ切り替える
+        CHECK(d.step(locked, h, rng).command == "236A");
+        CHECK(d.step(obs(false, true), h, rng).command == "ACD");
+        CHECK(d.step(obs(false, false, false, false, true), h, rng).fired);
+        CHECK(d.step(obs(false, true), h, rng).command == "236A");   // 出したあとは、このコンボではもう出さない
+        // 印で分からず空振りに終わっても、次の攻撃をもらったらまた試す
+        auto hit = obs(false, true);
+        hit.newHit = true;
+        DummyDirector e;
+        CHECK(e.step(hit, c, rng).command == "ACD");
+        for (int i = 0; i < 30; ++i) CHECK(e.step(obs(false, true), c, rng).kind == DummyOrder::None);
+        CHECK(e.step(hit, c, rng).kind == DummyOrder::None);         // 入れている間の追撃で、待つ時間を数え直す
+        for (int i = 0; i < c.burstWindow - 1; ++i) CHECK(e.step(obs(false, true), c, rng).kind == DummyOrder::None);
+        CHECK(e.step(obs(false, true), c, rng).kind == DummyOrder::StopMash);
+        for (int i = 0; i < 50; ++i) CHECK(e.step(obs(false, true), c, rng).kind == DummyOrder::None);
+        CHECK(e.step(hit, c, rng).command == "ACD");
+        // 確率は 1 コンボに 1 回だけ決める（追撃のたびに引き直さない）
+        DummyConfig z = c;
+        z.burst = 50;
+        int n = 0;
+        for (int i = 0; i < 400; ++i) {
+            DummyDirector f;
+            bool any = false;
+            for (int k = 0; k < 10; ++k) any |= f.step(hit, z, rng).kind == DummyOrder::StartMash;
+            n += any;
+        }
+        CHECK(n > 150 && n < 250);
+    }
+    {   // 出せなかったら「くらい後の行動」に戻る
+        DummyConfig h = c;
+        h.hit.commands = {{"236A", 1}};
+        DummyDirector d;
+        CHECK(d.step(obs(false, true), h, rng).command == "ACD");
+        DummyOrder o;
+        for (int i = 0; i < 60 && o.kind != DummyOrder::StopMash; ++i) o = d.step(obs(false, true), h, rng);
+        auto a = d.step(obs(false, true), h, rng);
+        CHECK(a.kind == DummyOrder::StartMash && a.command == "236A" && a.event == DummyEvent::Hit);
+        DummyDirector d2;  // 硬直が短くて終わってしまったとき
+        CHECK(d2.step(obs(false, true), h, rng).command == "ACD");
+        CHECK(d2.step(obs(true, false), h, rng).kind == DummyOrder::StopMash);
+        auto b = d2.step(obs(true, false), h, rng);
+        CHECK(b.kind == DummyOrder::StartMash && b.command == "236A");
+    }
+    {   // バーストをガードされて反撃をもらったら、そのコンボの間はもう出さない。終わったらまた出す
+        const auto burst = obs(false, false, false, false, true);
+        for (int how = 0; how < 2; ++how) {
+            DummyDirector d;
+            CHECK(d.step(obs(false, true), c, rng).command == "ACD");
+            CHECK(d.step(burst, c, rng).kind == DummyOrder::StopMash);
+            for (int i = 0; i < 30; ++i) d.step(burst, c, rng);
+            CHECK(d.step(obs(false, false), c, rng).kind == DummyOrder::None);  // 着地の硬直
+            for (int i = 0; i < 200; ++i) CHECK(d.step(obs(false, true), c, rng).kind == DummyOrder::None);
+            auto thrown = obs(false, true);
+            thrown.thrown = true;
+            CHECK(d.step(thrown, c, rng).kind == DummyOrder::None);
+            CHECK(d.step(obs(false, true), c, rng).kind == DummyOrder::None);
+            CHECK(!d.mashing());
+            auto end = obs(how == 0, false, false, how == 1);  // 動けるようになる / 受け身を取る
+            end.ukemi = how == 1;
+            d.step(end, c, rng);
+            CHECK(d.step(obs(false, true), c, rng).command == "ACD");
+        }
+        // その間も「くらい後の行動」は出す
+        DummyConfig h = c;
+        h.hit.commands = {{"236A", 1}};
+        DummyDirector d;
+        d.step(burst, h, rng);
+        CHECK(d.step(obs(false, true), h, rng).command == "236A");
+    }
+    {   // 当たって直接 CmnActDown… になる技（C電光石火など）でも、落ちている間はバーストする
+        auto fall = obs(false, true, false, true);
+        fall.falling = true;
+        DummyConfig w = c;
+        w.wakeup.commands = {{"2A", 1}};
+        DummyDirector d;
+        CHECK(d.step(fall, w, rng).command == "ACD");
+        CHECK(d.step(fall, w, rng).kind == DummyOrder::None);
+        // 出せないまま着地したらやめて、起き上がりの行動に戻る
+        CHECK(d.step(obs(false, true, false, true), w, rng).kind == DummyOrder::StopMash);
+        CHECK(d.step(obs(false, true, false, true), w, rng).command == "2A");
+    }
+    {   // 投げられている間は C+D を入れない（投げ抜けになる）。投げが終わって食らい始めたら出す
+        auto thrown = obs(false, true);
+        thrown.thrown = true;
+        DummyDirector d;
+        CHECK(d.step(obs(true, false), c, rng).kind == DummyOrder::None);
+        for (int i = 0; i < 30; ++i) CHECK(d.step(thrown, c, rng).kind == DummyOrder::None);
+        CHECK(!d.mashing());
+        CHECK(d.step(obs(false, true), c, rng).command == "ACD");
+        // コンボの途中で投げられた: 入れていたバーストをすぐ止め、投げのあとにまた入れる
+        auto s = d.step(thrown, c, rng);
+        CHECK(s.kind == DummyOrder::StopMash && !s.fired && !d.mashing());
+        CHECK(d.step(thrown, c, rng).kind == DummyOrder::None);
+        CHECK(d.step(obs(false, true), c, rng).command == "ACD");
+        // 「くらい後」の技に C+D があるときも同じ。無ければ流したままでよい
+        DummyConfig h = c;
+        h.burst = 0;
+        h.hit.commands = {{"214214CD", 1}};
+        DummyDirector e;
+        CHECK(e.step(thrown, h, rng).kind == DummyOrder::None);
+        CHECK(e.step(obs(false, true), h, rng).command == "214214CD");
+        CHECK(e.step(thrown, h, rng).kind == DummyOrder::StopMash);
+        CHECK(e.step(obs(false, true), h, rng).command == "214214CD");
+        h.hit.commands = {{"236A", 1}};
+        DummyDirector f;
+        CHECK(f.step(obs(false, true), h, rng).command == "236A");
+        CHECK(f.step(thrown, h, rng).kind == DummyOrder::None && f.mashing());
+        // 投げ抜けしたあとの硬直ではバーストしない
+        auto off = obs(false, true);
+        off.threwOff = true;
+        DummyDirector g;
+        CHECK(g.step(off, c, rng).kind == DummyOrder::None && !g.mashing());
+    }
+    {   // ガード中・ダウン中は出さない。ガードのあとに食らったら出す
+        DummyDirector d;
+        CHECK(d.step(obs(false, false, true), c, rng).kind == DummyOrder::None);
+        CHECK(d.step(obs(false, true, false, true), c, rng).kind == DummyOrder::None);
+        CHECK(d.step(obs(true, false), c, rng).kind == DummyOrder::None);
+        DummyConfig g = c;
+        g.guard.commands = {{"623C", 1}};
+        CHECK(d.step(obs(false, false, true), g, rng).command == "623C");
+        CHECK(d.step(obs(false, true), g, rng).command == "ACD");
+    }
+    {   // 0% なら出さない、50% ならだいたい半分
+        DummyConfig z = c;
+        z.burst = 0;
+        DummyDirector d;
+        CHECK(d.step(obs(false, true), z, rng).kind == DummyOrder::None);
+        z.burst = 50;
+        int hits = 0;
+        for (int i = 0; i < 400; ++i) {
+            DummyDirector e;
+            hits += e.step(obs(false, true), z, rng).kind == DummyOrder::StartMash;
+        }
+        CHECK(hits > 150 && hits < 250);
+    }
+}
+
+TEST(dummy_burst_ready) {
+    std::vector<std::string> warn;
+    DummyConfig c = DummyConfig::fromIni(Ini::parse("[dummy]\nburst_gauge = $main+0x100\nburst_lock = 0x960:i32!=0, 0x290->0x608:i32>2, 0x280->0x30:u32&0x12\n"), &warn);
+    CHECK(warn.empty() && c.burstLocks.size() == 3);
+    FakeMemory m;
+    const uint64_t P = 0x210000000ull, Q = 0x211000000ull;
+    CHECK(c.burstReady(m, P));                         // 何も読めなければ「できる」（出なければあきらめる側に任せる）
+    m.set<int32_t>(FakeGame::MAIN + 0x100, 0); m.set<int32_t>(FakeGame::MAIN + 0x104, 1000000);
+    m.set<int32_t>(P + 0x960, 0); m.set<uint64_t>(P + 0x290, Q); m.set<uint64_t>(P + 0x280, P);
+    m.set<int32_t>(Q + 0x608, 2); m.set<uint32_t>(P + 0x30, 0x1);
+    CHECK(c.burstReady(m, P));
+    m.set<int32_t>(FakeGame::MAIN + 0x104, 999999); CHECK(!c.burstReady(m, P));  // 2P のゲージを見る
+    m.set<int32_t>(FakeGame::MAIN + 0x104, 1000000);
+    m.set<int32_t>(P + 0x960, 1); CHECK(!c.burstReady(m, P)); m.set<int32_t>(P + 0x960, 0);
+    m.set<int32_t>(Q + 0x608, 3); CHECK(!c.burstReady(m, P)); m.set<int32_t>(Q + 0x608, 0);
+    m.set<uint32_t>(P + 0x30, 0x10); CHECK(!c.burstReady(m, P)); m.set<uint32_t>(P + 0x30, 0);
+    CHECK(c.burstReady(m, P));
+    c = DummyConfig::fromIni(Ini::parse("[dummy]\nburst_lock = 0x960, abc->0x1:i32\n"), &warn);
+    CHECK(warn.size() == 2 && c.burstLocks.empty());
+}
+
+TEST(integration_dummy_burst) {
+    FakeGame g;
+    g.ini += "\n[dummy]\nplay_state = $main+0x5000\nplay_slot = $main+0x5004\nburst_chance = 100\nstart_on = true\n"
+             "state_name = 0x100\nrecord_data = $main+0x8000\nrecord_stride = 0x12D4\nrecord_frames = 2400\ncommand_slot = 5\n";
+    const uint64_t ST = FakeGame::MAIN + 0x5000, SL = FakeGame::MAIN + 0x5004, REC5 = FakeGame::MAIN + 0x8000 + 4 * 0x12D4;
+    g.m.set<int32_t>(ST, 0);
+    g.m.set<int32_t>(SL, 0);
+    for (int i = 0; i < 0x12D4; ++i) g.m.set<uint8_t>(REC5 + i, static_cast<uint8_t>(i * 7));
+    auto name = [&](const char* s) { for (size_t i = 0; i < 40; ++i) g.m.set<uint8_t>(FakeGame::P2 + 0x100 + i, i < std::strlen(s) ? static_cast<uint8_t>(s[i]) : 0); };
+    auto restored = [&] { bool same = true; for (int i = 0; i < 0x12D4; ++i) same &= g.m.get<uint8_t>(REC5 + i) == static_cast<uint8_t>(i * 7); return same; };
+    name("CmnActStand");
+    std::vector<std::string> warn;
+    Controller c = makeController(g, &warn);
+    CHECK(warn.empty());
+    double t = 0;
+    auto run = [&](int n) { for (int i = 0; i < n; ++i) { c.tick(g.m, t, 1920, 1080, &g.m); t += 1.0 / 60; } };
+    run(5);
+    CHECK(c.dummyOn() && restored());
+    name("CmnActDamage");
+    g.m.set<uint32_t>(FakeGame::P2 + 0x20, 0); g.m.set<int32_t>(FakeGame::P2 + 0x24, 1);
+    run(1);
+    CHECK(g.m.get<uint16_t>(REC5 + 20) == (5 | 0x10 | 0x40 | 0x80));  // A+C+D
+    CHECK(g.m.get<uint16_t>(REC5 + 22) == 5);
+    CHECK(g.m.get<int32_t>(ST) == 3 && g.m.get<int32_t>(SL) == 4);
+    name("CmnActBurst");
+    g.m.set<int32_t>(FakeGame::P2 + 0x24, 0);
+    run(1);
+    CHECK(g.m.get<int32_t>(ST) == 0 && restored());
+    CHECK(c.dummyFired() == 1);
+    // 流している途中で設定を読み直しても、録画は元に戻る
+    name("CmnActStand"); g.m.set<uint32_t>(FakeGame::P2 + 0x20, 1); run(2);
+    name("CmnActDamage"); g.m.set<uint32_t>(FakeGame::P2 + 0x20, 0); g.m.set<int32_t>(FakeGame::P2 + 0x24, 1); run(1);
+    CHECK(g.m.get<int32_t>(ST) == 3 && !restored());
+    c.releaseDummy(g.m, &g.m);
+    CHECK(g.m.get<int32_t>(ST) == 0 && restored());
+    // 投げられている間（CmnActLockWait）は何も流さない。投げが終わって食らい始めたら流す
+    name("CmnActStand"); g.m.set<uint32_t>(FakeGame::P2 + 0x20, 1); g.m.set<int32_t>(FakeGame::P2 + 0x24, 0); run(2);
+    name("CmnActLockWait"); g.m.set<uint32_t>(FakeGame::P2 + 0x20, 0); g.m.set<int32_t>(FakeGame::P2 + 0x24, 1); run(3);
+    CHECK(g.m.get<int32_t>(ST) == 0 && restored());
+    name("CmnActBlowOff"); run(1);
+    CHECK(g.m.get<int32_t>(ST) == 3 && g.m.get<uint16_t>(REC5 + 20) == (5 | 0x10 | 0x40 | 0x80));
+    name("CmnActLockWait"); run(1);
+    CHECK(g.m.get<int32_t>(ST) == 0 && restored());
+    // 当たって直接 CmnActDownFront になる技: 落ちている間は流し、寝たら流さない
+    auto stand = [&] { name("CmnActStand"); g.m.set<uint32_t>(FakeGame::P2 + 0x20, 1); g.m.set<int32_t>(FakeGame::P2 + 0x24, 0); run(2);
+                       g.m.set<uint32_t>(FakeGame::P2 + 0x20, 0); g.m.set<int32_t>(FakeGame::P2 + 0x24, 1); };
+    stand(); name("CmnActDownFront"); run(1);
+    CHECK(g.m.get<int32_t>(ST) == 3 && g.m.get<uint16_t>(REC5 + 20) == (5 | 0x10 | 0x40 | 0x80));
+    stand(); run(1); stand(); name("CmnActDownSleep"); run(1);
+    CHECK(g.m.get<int32_t>(ST) == 0 && restored());
+}
+
+TEST(menu_switch_with_pad) {
+    FakeGame g;
+    g.ini += "\n[dummy]\nplay_state = $main+0x5000\nplay_slot = $main+0x5004\nrecord_data = $main+0x8000\n";
+    Controller c = makeController(g, nullptr);
+    double t = 0;
+    auto run = [&](int n) { for (int i = 0; i < n; ++i) { c.tick(g.m, t, 1920, 1080, &g.m); t += 1.0 / 60; } };
+    run(5);
+    c.onAction(Action::ToggleDummy);
+    CHECK(c.menuOpen());
+    c.onMenuKey(MenuKey::Backspace);
+    CHECK(!c.menuOpen());
+    c.switchMenu(g.m);                                // 最後に使ったのはダミーの行動
+    CHECK(c.menuOpen() && !c.scene().menuOpen());
+    c.onMenuKey(MenuKey::Down);
+    c.onMenuKey(MenuKey::Enter);
+    CHECK(c.menuEditing());
+    for (uint32_t b : {0x1000u, 0u, 4u, 6u, 2u, 0x4000u, 0u}) c.onMenuPad(b);
+    CHECK(!c.menuEditing() && c.menuOpen());
+    CHECK(c.dummyConfig().wakeup.commands == (std::vector<std::pair<std::string, int>>{{"236C", 1}}));
+    CHECK(!c.takeDummyIni().empty());
+    g.m.set<int32_t>(FakeGame::MAIN + 0x1000, 9);     // オンラインでは開かない
+    run(5);
+    CHECK(!c.menuOpen());
+    c.switchMenu(g.m);
+    CHECK(!c.menuOpen() && !c.scene().menuOpen());
+}
+
+TEST(integration_dummy_menu_only_offline) {
+    FakeGame g;
+    g.ini += "\n[dummy]\nplay_state = $main+0x5000\nplay_slot = $main+0x5004\nrecord_data = $main+0x8000\n";
+    Controller c = makeController(g, nullptr);
+    double t = 0;
+    auto run = [&](int n) { for (int i = 0; i < n; ++i) { c.tick(g.m, t, 1920, 1080, &g.m); t += 1.0 / 60; } };
+    g.m.set<int32_t>(FakeGame::MAIN + 0x1000, 9);  // オンライン
+    run(5);
+    c.onAction(Action::ToggleDummy);
+    CHECK(!c.menuOpen());
+    g.m.set<int32_t>(FakeGame::MAIN + 0x1000, 5);
+    run(5);
+    c.onAction(Action::ToggleDummy);
+    CHECK(c.menuOpen());
+    CHECK(c.onMenuKey(MenuKey::K2));
+    CHECK(c.onMenuKey(MenuKey::K6));
+    auto vals = c.takeDummyIni();
+    CHECK(!vals.empty());
+    CHECK(c.takeDummyIni().empty());
+    CHECK(c.dummyConfig().wakeup.slots.size() == 1);
+    // オンラインになったら閉じる
+    g.m.set<int32_t>(FakeGame::MAIN + 0x1000, 9);
+    run(2);
+    CHECK(!c.menuOpen());
+    CHECK(!c.onMenuKey(MenuKey::K6));
+}
+
+TEST(shipped_ini_is_clean_and_safe) {
+    // 全部の項目の見本: 警告が無いこと、何も設定していない状態では判定などが出ないこと
+    std::string text;
+    for (const char* path : {P4IM_SOURCE_DIR "/tools/p4u2im.reference.ini"}) {
+        if (FILE* f = std::fopen(path, "rb")) {
+            char buf[4096];
+            size_t n;
+            while ((n = std::fread(buf, 1, sizeof buf, f)) > 0) text.append(buf, n);
+            std::fclose(f);
+            break;
+        }
+    }
+    CHECK(!text.empty());
+    auto ini = Ini::parse(text);
+    std::vector<std::string> warn;
+    auto layout = GameLayout::fromIni(ini, &warn);
+    auto s = Settings::fromIni(ini, &warn);
+    for (auto& w : warn) std::printf("  warn: %s\n", w.c_str());
+    CHECK(warn.empty());
+    CHECK(s.online.configured() && s.online.ping.valid && s.online.pending.valid && s.online.log);
+    CHECK(s.gate.overlayAllowed.size() == 3);
+    Controller c(s, layout);
+    FakeMemory m;
+    for (int i = 0; i < 100; ++i) c.tick(m, i / 60.0, 1920, 1080);
+    CHECK(!c.perm().overlay && !c.perm().trainingWrites);
+    CHECK(c.rects().empty());
+    CHECK(!c.panelLines().empty());
+}
+
+// ---------------------------------------------------------------- 対戦カードのスキップ・キャラ変更
+namespace {
+constexpr uint64_t G = 0x140D0DDF0ull, N = 0x1409153E0ull, V = 0x141490960ull;
+SceneConfig sceneCfg() {
+    return SceneConfig::fromIni(Ini::parse(
+        "[scene]\nvs_skip=true\nvs_skip_modes=0,3,4,9\nchar_change=true\nchar_color_max=10\n"
+        "info=$main+0xD0DDF0\nnet=$main+0x9153E0\nvs_ctr=$main+0x1490960\ntasks=$main+0xD0EF58\nload_task_vtable=0x599250\nselect=$main+0xEC1BC0\n[bgm_names]\n68=テスト曲\n"));
+}
+void sceneMem(FakeMemory& m, int mode, int load) {
+    m.set<int32_t>(G + 0x8C, 2); m.set<int32_t>(G + 0x90, mode); m.set<int32_t>(G + 0xBD0, 0); m.set<int32_t>(G + 0x4A8, 12); m.set<int32_t>(G + 0x4AC, 32);
+    m.set<int32_t>(N + 0x2D4, 0);
+    m.set<int32_t>(V + 8, 0); m.set<int32_t>(V + 0x190, 0);
+    m.set<uint64_t>(0x140D0EF58ull, 0x500000000ull); m.set<uint64_t>(0x500000008ull, 0x500001000ull);
+    m.set<uint64_t>(0x500001018ull, 0x500002000ull);
+    m.set<uint64_t>(0x500002000ull, 0x140111111ull); m.set<uint64_t>(0x500002008ull, 0x500010000ull);
+    m.set<uint64_t>(0x500010000ull, 0x140599250ull); m.set<uint64_t>(0x500010008ull, 0);
+    m.set<int32_t>(0x500010000ull + 0x79AC, load); m.set<int32_t>(0x500010000ull + 0x79B4, 0);
+    for (int p = 0; p < 2; ++p) for (int o = 0; o < 0x28; o += 4) m.set<int32_t>(G + 0x454 + p * 0x28 + o, 0);
+}
+void vsFrames(SceneControl& s, FakeMemory& m, int n, int pressAt = -1) {
+    for (int i = 0; i < n; ++i) { m.set<int32_t>(V + 8, m.get<int32_t>(V + 8) + 1); s.tick(m, &m, i == pressAt); }
+}
+Permissions trainingPerm() { Permissions p; p.category = ModeCategory::Training; p.overlay = p.trainingWrites = true; return p; }
+}  // namespace
+
+TEST(vs_skip_waits_for_load) {
+    FakeMemory m; sceneMem(m, 0, 2);
+    SceneControl s(sceneCfg());
+    vsFrames(s, m, 20, 5);
+    CHECK(m.get<int32_t>(V + 0x190) == 0);            // 読み込み中は飛ばさない
+    m.set<int32_t>(0x500010000ull + 0x79B4, 1);
+    vsFrames(s, m, 5);
+    CHECK(m.get<int32_t>(V + 0x190) == 0);            // まだ片方だけ
+    m.set<int32_t>(0x500010000ull + 0x79B4, 3);
+    vsFrames(s, m, 2);
+    CHECK(m.get<int32_t>(V + 0x190) == 0x1000);       // 先に押したボタンを覚えている
+    CHECK(s.skipped() == 1);
+}
+TEST(vs_skip_press_in_training) {
+    FakeMemory m; sceneMem(m, 9, 3);
+    SceneControl s(SceneConfig::fromIni(Ini::parse("[scene]\nvs_skip=true\nvs_skip_modes=9\nvs_skip_auto_modes =\n"
+        "info=$main+0xD0DDF0\nnet=$main+0x9153E0\nvs_ctr=$main+0x1490960\ntasks=$main+0xD0EF58\nload_task_vtable=0x599250\n")));
+    vsFrames(s, m, 50);
+    CHECK(m.writes == 0);                             // 押すまで飛ばない
+    vsFrames(s, m, 3, 0);
+    CHECK(m.get<int32_t>(V + 0x190) == 0x1000);
+}
+TEST(menu_window_model) {
+    FakeMemory m; sceneMem(m, 9, 3);
+    m.set<int32_t>(G + 0x47C, 16);                    // 2P = 皆月 翔（シャドウもペルソナも無い）
+    SceneControl s(sceneCfg());
+    CHECK(s.openMenu(m, trainingPerm()));
+    auto selected = [](const UiWindow& w) { int n = 0, at = -1, i = 0; for (auto& r : w.rows) { if (r.kind == UiRow::Kind::Field || r.kind == UiRow::Kind::Button) { if (r.selected) { ++n; at = i; } ++i; } } return n == 1 ? at : -100; };
+    for (int i = 0; i < 13; ++i) { CHECK(selected(s.menuWindow()) == i); s.onKey(MenuKey::Down); }
+    CHECK(selected(s.menuWindow()) == 0);             // 1 周して戻る
+    int off = 0;
+    for (auto& r : s.menuWindow().rows) if (!r.enabled) ++off;
+    CHECK(off == 2);
+    DummyConfig c; bool on = false; DummyMenu d;
+    d.handle(MenuKey::Toggle, c, on);
+    for (int i = 0; i < 20; ++i) { CHECK(selected(d.window(c, on)) == i); d.handle(MenuKey::Down, c, on); }
+    CHECK(selected(d.window(c, on)) == 0);
+}
+TEST(char_menu_keeps_choice_while_switching) {
+    FakeMemory m; sceneMem(m, 9, 3);
+    SceneControl s(sceneCfg());
+    CHECK(s.openMenu(m, trainingPerm()));
+    s.onKey(MenuKey::Down); s.onKey(MenuKey::Down); s.onKey(MenuKey::Right);
+    auto rows = [&] { std::string r; for (auto& x : s.menuWindow().rows) r += x.label + "=" + x.value + (x.selected ? "*;" : ";"); return r; };
+    const std::string before = rows();
+    s.hideMenu();
+    CHECK(!s.menuOpen());
+    CHECK(s.openMenu(m, trainingPerm()) && rows() == before);  // 選びかけのまま
+    s.closeMenu();
+    CHECK(s.openMenu(m, trainingPerm()) && rows() != before);  // 閉じたら今の試合の内容から
+}
+TEST(bgm_official_names) {
+    CHECK(bgmName(52) == "Pink Sniper" && bgmNote(52) == "岳羽 ゆかり");
+    CHECK(bgmName(46) == "Reach Out To The Truth" && bgmNote(46) == "P4 同キャラ");
+    CHECK(bgmName(54) == "Blood Red Moon" && bgmNote(54) == "ミナヅキ ショウ");
+    CHECK(bgmName(55) == "The Joker" && bgmNote(55) == "皆月 翔");
+    CHECK(bgmName(123) == "Time To Make History" && bgmNote(123).empty());
+    // 選択画面に出る曲には全部、正式名称がある
+    for (int i = 0; i < 157; ++i) {
+        const bool listed = i <= 1 || i == 13 || i == 14 || i == 23 || (i >= 32 && i <= 48) || i == 50 || (i >= 52 && i <= 94) || i >= 103;
+        if (listed) CHECK(bgmName(i).rfind("BGM ", 0) != 0);
+    }
+    CHECK(bgmName(5) == "BGM 5");
+}
+TEST(menu_preview_follows_selection) {
+    FakeMemory m; sceneMem(m, 9, 3);
+    m.set<int32_t>(G + 0x47C, 16);
+    SceneControl s(sceneCfg());
+    CHECK(s.openMenu(m, trainingPerm()));
+    CHECK(s.menuWindow().preview.tag == "1P" && s.menuWindow().preview.chara == s.pick(0).chara);
+    s.onKey(MenuKey::Up); s.onKey(MenuKey::Up); s.onKey(MenuKey::Up);   // 決定 → 曲 → ステージ
+    CHECK(s.menuWindow().preview.tag == "1P");                       // ステージと曲の行では変わらない
+    s.onKey(MenuKey::Up);                                              // 2P のメガネ
+    auto v = s.menuWindow().preview;
+    CHECK(v.tag == "2P" && v.chara == 16 && v.persona == -1);          // 皆月 翔にペルソナは無い
+    s.onKey(MenuKey::Right);
+    CHECK(s.menuWindow().preview.glasses == v.glasses + 1);
+    CHECK(s.menuWindow().preview.stage == s.stage());
+}
+TEST(preview_palette_mix) {
+    std::string b;
+    auto put = [&](uint32_t v, int n) { for (int i = 0; i < n; ++i) b.push_back(static_cast<char>(v >> (8 * i))); };
+    put(0x56503450, 4); put(1, 4); put(1, 4); put(1, 4);
+    put(3, 2); put(1, 2); b += std::string("\0\1\2", 3);              // 素顔: 透明・体・シャドウの番号
+    put(3, 2); put(1, 2); b += std::string("\3\1\2", 3);              // メガネあり（3 = メガネの番号）
+    put(1, 2); put(1, 2); b += "\1";
+    b += "\1\3"; b += "\1\2";
+    for (int kind = 0; kind < 2; ++kind) for (int set = 0; set < 32; ++set) for (int i = 0; i < 256; ++i) put(static_cast<uint32_t>(kind << 16 | set << 8 | i), 4);
+    put(12, 2); put(1, 2); put(1, 2); put(0x00112233, 4);
+    PreviewData d;
+    CHECK(d.load(b));
+    auto p = d.body(0, 5, -1, false);
+    CHECK(p.w == 3 && p.px[0] == 0 && p.px[1] == 0xFF000501 && p.px[2] == 0xFF000502);
+    p = d.body(0, 5, 9, true);
+    CHECK(p.px[0] == 0xFF000903 && p.px[1] == 0xFF000501 && p.px[2] == 0xFF001F02);  // メガネの色・体の色・シャドウの色
+    int fx = -1, fy = -1;
+    CHECK(d.face(0, &fx, &fy) && fx == 0 && fy == 0 && !d.face(1, &fx, &fy));
+    CHECK(d.persona(0, 7).px[0] == 0xFF010701);
+    CHECK(d.stage(12).px[0] == 0xFF112233 && !d.stage(13));
+    CHECK(!d.body(1, 0, 0, false) && !d.body(0, 32, 0, false) && !d.body(0, 0, 32, false) && !d.body(-1, 0, 0, false));
+    CHECK(!PreviewData().load(b + "x") && !PreviewData().load(b.substr(0, b.size() - 1)) && !PreviewData().load(b.substr(0, 40)) && !PreviewData().load(""));
+}
+TEST(arcade_stick_menu_buttons) {
+    CHECK(gameBitsToPad(0) == 0);
+    CHECK(gameBitsToPad(0x1) == 0x1 && gameBitsToPad(0x4) == 0x2);   // 上・下
+    CHECK(gameBitsToPad(0x8) == 0x4 && gameBitsToPad(0x2) == 0x8);   // 左・右
+    CHECK(gameBitsToPad(0x1000) == 0x1000 && gameBitsToPad(0x2000) == 0x2000);
+    CHECK(gameBitsToPad(0xC000) == 0x0300 && gameBitsToPad(0x2000000) == 0x20);
+    CHECK(gameBitsToPad(0x1000000) == 0);                            // START では何も起きない
+}
+TEST(vs_skip_arcade_stick) {
+    FakeMemory m; sceneMem(m, 9, 3);
+    constexpr uint64_t P = 0x500020000ull, D = 0x500030000ull;
+    m.set<uint64_t>(0x500000060ull + 8, P); m.set<uint64_t>(P + 0x38, D); m.set<uint32_t>(D + 0x18, 0x2000);
+    SceneControl s(sceneCfg());
+    vsFrames(s, m, 20);
+    CHECK(m.writes == 0);                             // 前から押しっぱなしのボタンでは飛ばない
+    m.set<uint32_t>(D + 0x18, 0); vsFrames(s, m, 2);
+    m.set<uint32_t>(D + 0x18, 0x6); vsFrames(s, m, 5);
+    CHECK(m.writes == 0);                             // レバーだけでは飛ばない
+    m.set<uint32_t>(D + 0x18, 0x4006); vsFrames(s, m, 2);
+    CHECK(m.get<int32_t>(V + 0x190) == 0x1000);
+}
+TEST(vs_skip_auto_in_training) {
+    SceneConfig c = sceneCfg();
+    c.autoModes = {9, 4};
+    { FakeMemory m; sceneMem(m, 9, 3); SceneControl s(c); vsFrames(s, m, 3); CHECK(m.get<int32_t>(V + 0x190) == 0x1000); }  // 最初の 1 回から、押さなくても飛ぶ
+    { FakeMemory m; sceneMem(m, 9, 3); m.set<int32_t>(N + 0x2D4, 1); SceneControl s(c); vsFrames(s, m, 50); CHECK(m.writes == 0); }  // 通信中
+    { FakeMemory m; sceneMem(m, 0, 3); SceneControl s(c); vsFrames(s, m, 50); CHECK(m.writes == 0); }  // ほかのモードは押すまで待つ
+    { FakeMemory m; sceneMem(m, 4, 3); SceneControl s(c); vsFrames(s, m, 50, 5); CHECK(m.writes == 0); }  // オンラインは書いても無視
+}
+TEST(vs_skip_needs_press_and_offline) {
+    { FakeMemory m; sceneMem(m, 0, 3); SceneControl s(sceneCfg()); vsFrames(s, m, 50); CHECK(m.writes == 0); }
+    { FakeMemory m; sceneMem(m, 4, 3); SceneControl s(sceneCfg()); vsFrames(s, m, 50, 5); CHECK(m.writes == 0); }
+    { FakeMemory m; sceneMem(m, 7, 3); SceneControl s(sceneCfg()); vsFrames(s, m, 50, 5); CHECK(m.writes == 0); }
+    { FakeMemory m; sceneMem(m, 0, 3); m.set<int32_t>(N + 0x2D4, 1); SceneControl s(sceneCfg()); vsFrames(s, m, 50, 5); CHECK(m.writes == 0); }
+    { FakeMemory m; sceneMem(m, 0, 3); for (int i = 0; i < 4; ++i) m.bytes.erase(N + 0x2D4 + i); SceneControl s(sceneCfg()); vsFrames(s, m, 50, 5); CHECK(m.writes == 0); }
+    { FakeMemory m; sceneMem(m, 0, 3); SceneControl s(sceneCfg()); for (int i = 0; i < 60; ++i) s.tick(m, &m, true); CHECK(m.writes == 0); }  // 対戦カード以外
+}
+TEST(char_change_apply) {
+    FakeMemory m; sceneMem(m, 9, 3);
+    m.set<int32_t>(G + 0x454 + 0x28, 4); m.set<int32_t>(G + 0x468, 3);
+    SceneControl s(sceneCfg());
+    CHECK(s.openMenu(m, trainingPerm()));
+    CHECK(s.pick(0).chara == 0 && s.pick(1).chara == 4);
+    s.onKey(MenuKey::Right);                          // 1P → 陽介
+    for (int i = 0; i < 5; ++i) s.onKey(MenuKey::Down);
+    s.onKey(MenuKey::Left);                           // 2P → 雪子
+    s.onKey(MenuKey::Down); s.onKey(MenuKey::Right);  // シャドウ
+    CHECK(!s.onKey(MenuKey::Enter));
+    CHECK(s.onKey(MenuKey::Enter));
+    CHECK(s.apply(m, m, trainingPerm()));
+    CHECK(m.get<int32_t>(G + 0x454) == 1 && m.get<int32_t>(G + 0x47C) == 3);
+    CHECK(m.get<int32_t>(G + 0x490) == 4 && m.get<int32_t>(G + 0x468) == 3);
+    CHECK(m.get<int32_t>(G + 0xBD0) == 5);
+    // ゲームが要求を処理し、1P をシャドウにしてしまったら戻す
+    m.set<int32_t>(G + 0x468, 7); s.tick(m, &m, false);
+    CHECK(m.get<int32_t>(G + 0x468) == 7);
+    m.set<int32_t>(G + 0xBD0, 0); s.tick(m, &m, false);
+    CHECK(m.get<int32_t>(G + 0x468) == 3);
+    vsFrames(s, m, 3);                                // 読み直しの対戦カードは押さなくても飛ぶ
+    CHECK(m.get<int32_t>(V + 0x190) == 0x1000);
+}
+TEST(char_change_looks_stage_bgm) {
+    FakeMemory m; sceneMem(m, 9, 3);
+    constexpr uint64_t S = 0x140EC1BC0ull;
+    m.set<int32_t>(G + 0x464, 26); m.set<int32_t>(G + 0x46C, -1);
+    m.set<int32_t>(G + 0x4A8, 32); m.set<int32_t>(G + 0x4AC, 88);
+    m.set<int32_t>(S + 0x1EC, 28);
+    const int st[] = {0x2000, 0x1000, 12, 32, 33}, bg[] = {0x2000, 0x1000, 0, 88, 68};
+    m.set<int32_t>(S + 0x4C8, 5); m.set<int32_t>(S + 0x740, 5);
+    for (int i = 0; i < 5; ++i) { m.set<int32_t>(S + 0x3EC + i * 4, st[i]); m.set<int32_t>(S + 0x4CC + i * 4, bg[i]); }
+    SceneControl s(sceneCfg());
+    CHECK(s.openMenu(m, trainingPerm()));
+    CHECK(s.colors() == 28 && s.pick(0).persona == 26 && s.pick(0).glasses == -1);
+    s.onKey(MenuKey::Down); s.onKey(MenuKey::Down);
+    s.onKey(MenuKey::Left);                           // カラー 0 → 27（28 色）
+    CHECK(s.pick(0).color == 27 && s.pick(0).persona == 26);
+    s.onKey(MenuKey::Down); s.onKey(MenuKey::Right); s.onKey(MenuKey::Right);
+    CHECK(s.pick(0).persona == 0);
+    s.onKey(MenuKey::Down); s.onKey(MenuKey::Left);
+    CHECK(s.pick(0).glasses == 27);
+    s.onKey(MenuKey::Right);
+    CHECK(s.pick(0).glasses == -1);
+    s.onKey(MenuKey::Right);
+    for (int i = 0; i < 6; ++i) s.onKey(MenuKey::Down);
+    s.onKey(MenuKey::Right); CHECK(s.stage() == 33);
+    s.onKey(MenuKey::Right); CHECK(s.stage() == 12);  // おまかせ・ランダムは飛ばす
+    s.onKey(MenuKey::Down); s.onKey(MenuKey::Right); CHECK(s.bgm() == 68);
+    bool named = false;
+    for (auto& l : s.menuLines()) named |= l.find("テスト曲") != std::string::npos;
+    CHECK(named);
+    s.onKey(MenuKey::Enter);
+    CHECK(s.onKey(MenuKey::Enter) && s.apply(m, m, trainingPerm()));
+    CHECK(m.get<int32_t>(G + 0x460) == 27 && m.get<int32_t>(G + 0x464) == 0 && m.get<int32_t>(G + 0x46C) == 0);
+    CHECK(m.get<int32_t>(G + 0x4A8) == 12 && m.get<int32_t>(G + 0x4AC) == 68);
+    // 一覧が壊れていたら今の値だけにする
+    m.set<int32_t>(G + 0xBD0, 0); m.set<int32_t>(S + 0x3EC + 8, 9999); m.set<int32_t>(S + 0x740, -1);
+    SceneControl s2(sceneCfg());
+    CHECK(s2.openMenu(m, trainingPerm()));
+    for (int i = 0; i < 10; ++i) s2.onKey(MenuKey::Down);
+    s2.onKey(MenuKey::Right); CHECK(s2.stage() == 12);
+    s2.onKey(MenuKey::Down); s2.onKey(MenuKey::Right); CHECK(s2.bgm() == 68);
+}
+TEST(char_change_refused) {
+    FakeMemory m; sceneMem(m, 9, 3);
+    SceneControl s(sceneCfg());
+    Permissions none;
+    CHECK(!s.openMenu(m, none));
+    m.set<int32_t>(N + 0x2D4, 1);
+    CHECK(!s.openMenu(m, trainingPerm()));            // オンラインのトレーニング
+    CHECK(!s.apply(m, m, trainingPerm()));
+    CHECK(m.writes == 0);
+}
+
+// ---------------------------------------------------------------- 練習の道具
+struct FakeState {  // ロールバックの管理データと、対象の範囲
+    static constexpr uint64_t MGR = FakeGame::MAIN + 0x20000, A = 0x220000100ull, B = 0x230000000ull;
+    static void put(FakeMemory& m, uint64_t aSize = 5000) {
+        for (uint64_t i = 0; i < 0x1000; ++i) m.set<uint8_t>(MGR + 0x600 + i, 0);
+        m.set<uint64_t>(MGR + 0x600, A); m.set<uint64_t>(MGR + 0x608, aSize);
+        m.set<uint64_t>(MGR + 0x600 + 0x400 * 3, B); m.set<uint64_t>(MGR + 0x608 + 0x400 * 3, 100);
+        for (uint64_t i = 0; i < 6000; ++i) m.set<uint8_t>(A + i, static_cast<uint8_t>(i * 3));
+        for (uint64_t i = 0; i < 100; ++i) m.set<uint8_t>(B + i, static_cast<uint8_t>(200 - i));
+    }
+};
+
+TEST(state_capture_and_restore) {
+    FakeMemory m;
+    FakeState::put(m);
+    const std::vector<uint8_t> id{1, 2, 3};
+    CHECK(readStateRegions(m, FakeState::MGR).size() == 2);
+    StateSnapshot s, s2;
+    CHECK(restoreState(m, m, FakeState::MGR, id, s) == StateResult::Empty);
+    size_t added = 0;
+    CHECK(captureState(m, FakeState::MGR, id, s, nullptr, &added) == StateResult::Ok && added == 5100);
+    // 変わったページだけを新しく持つ
+    m.set<uint8_t>(FakeState::A + 4500, 0xEE);
+    CHECK(captureState(m, FakeState::MGR, id, s2, &s, &added) == StateResult::Ok && added == 5000 - 4096);
+    m.set<uint8_t>(FakeState::A + 1, 0x77); m.set<uint8_t>(FakeState::B + 99, 0x55); m.set<uint8_t>(FakeState::A + 5500, 0x11);
+    m.writes = 0;
+    CHECK(restoreState(m, m, FakeState::MGR, id, s) == StateResult::Ok);
+    CHECK(m.get<uint8_t>(FakeState::A + 1) == 3 && m.get<uint8_t>(FakeState::A + 4500) == static_cast<uint8_t>(4500 * 3));
+    CHECK(m.get<uint8_t>(FakeState::B + 99) == 101);
+    CHECK(m.get<uint8_t>(FakeState::A + 5500) == 0x11);  // 一覧の外は触らない
+    CHECK(restoreState(m, m, FakeState::MGR, id, s2) == StateResult::Ok && m.get<uint8_t>(FakeState::A + 4500) == 0xEE);
+    // 試合・一覧が変わったら書かない
+    m.writes = 0;
+    CHECK(restoreState(m, m, FakeState::MGR, {9, 2, 3}, s) == StateResult::Changed);
+    m.set<uint64_t>(FakeState::MGR + 0x608, 4999);
+    CHECK(restoreState(m, m, FakeState::MGR, id, s) == StateResult::Changed);
+    m.set<uint64_t>(FakeState::MGR + 0x608, 5000);
+    struct ReadOnly : IMemoryWriter {  // 書けない範囲があれば、どこにも書かない
+        int n = 0;
+        bool write(uint64_t, const void*, size_t) override { ++n; return true; }
+        bool writable(uint64_t a, size_t) const override { return a != FakeState::B; }
+    } ro;
+    m.set<uint8_t>(FakeState::A + 1, 0x77);
+    CHECK(restoreState(m, ro, FakeState::MGR, id, s) == StateResult::CannotWrite && ro.n == 0);
+    CHECK(m.writes == 0);
+    // おかしな一覧は使わない
+    m.set<uint64_t>(FakeState::MGR + 0x608, 0x300000);
+    CHECK(readStateRegions(m, FakeState::MGR).empty());
+    CHECK(captureState(m, FakeState::MGR, id, s2) == StateResult::NoList);
+    CHECK(readStateRegions(m, 0x999000).empty());
+}
+
+TEST(recording_text_runs_mirror) {
+    const InputFrames f{5, 5, 2, 2, 2 | 0x10, 6, 3 | 0x10 | 0x80, 5};
+    auto runs = toRuns(f);
+    CHECK(runs.size() == 6 && runs[0].length == 2 && runs[2].value == (2 | 0x10));
+    CHECK(fromRuns(runs, 100) == f);
+    CHECK(fromRuns(runs, 3).size() == 3);
+    CHECK((mirrorFrames(f) == InputFrames{5, 5, 2, 2, 2 | 0x10, 4, 1 | 0x10 | 0x80, 5}));
+    CHECK(mirrorFrames(mirrorFrames(f)) == f);
+    std::string err;
+    auto back = parseRecording(serializeRecording(f), 2400, &err);
+    CHECK(back && *back == f);
+    back = parseRecording("\xEF\xBB\xBF[p4u2rec 1]\n; メモ\n236A 1\n", 2400, &err);
+    CHECK(!back);                                       // 方向は 1 行に 1 つ
+    back = parseRecording("\xEF\xBB\xBF[p4u2rec 1]\n2ac 3\n6\n", 2400, &err);
+    CHECK(back && *back == (InputFrames{2 | 0x50, 2 | 0x50, 2 | 0x50, 6}));
+    CHECK(!parseRecording("5 10\n", 2400, &err) && !err.empty());
+    CHECK(!parseRecording("[p4u2rec 1]\n", 2400, &err));
+    CHECK(!parseRecording("[p4u2rec 1]\n5A -1\n", 2400, &err));
+    CHECK(parseRecording("[p4u2rec 1]\n5 99999\n", 2400, &err)->size() == 2400);  // 長すぎる分は切る
+    CHECK(inputLabel(5) == "なし" && inputLabel(2 | 0x10) == "↓ + A" && inputLabel(0x30 | 5) == "AB" && inputText(0) == "5");
+    CHECK(gameBitsToInput(0) == 5 && gameBitsToInput(4 | 2 | 0x10000) == (3 | 0x50) && gameBitsToInput(8 | 0x200000) == (4 | 0xD0));
+}
+
+TEST(record_library_files) {
+    namespace fs = std::filesystem;
+    const fs::path dir = fs::temp_directory_path() / fs::u8path("p4im_test_録画");
+    std::error_code ec;
+    fs::remove_all(dir, ec);
+    RecordLibrary lib;
+    CHECK(!lib.save({5}, "x"));                         // 置き場所が無い
+    lib.setDir(dir);
+    lib.refresh();
+    CHECK(lib.names().empty());
+    const InputFrames f{2, 2, 2 | 0x10, 5};
+    auto a = lib.save(f, "巽完二"), b = lib.save(f, "巽完二");
+    CHECK(a && b && *a != *b && lib.names().size() == 2);
+    CHECK(a && a->find("巽完二_4F") != std::string::npos);
+    std::string err;
+    CHECK(a && lib.load(*a, 2400, &err) == f);
+    CHECK(!lib.load("無い", 2400, &err) && !err.empty());
+    fs::remove_all(dir, ec);
+}
+
+TEST(record_editor) {
+    RecordEditor e;
+    CHECK(!e.onKey(MenuKey::Enter));
+    e.start({5, 5, 2 | 0x10, 5}, 3, 10);
+    CHECK(e.open() && e.window().rows.size() == 3 && e.window().rows[0].selected);
+    CHECK(!e.onKey(MenuKey::Backspace) && !e.open());   // 変えていなければ書き戻さない
+    e.start({5, 5, 2 | 0x10, 5}, 3, 10);
+    e.onKey(MenuKey::Right); e.onKey(MenuKey::Down); e.onKey(MenuKey::Left);  // 3F、1F より短くはならない
+    CHECK((e.frames() == InputFrames{5, 5, 5, 2 | 0x10, 5}));
+    // アケコンで入れ直す。決定のボタンを離すところは数えない
+    e.onKey(MenuKey::Enter);
+    CHECK(e.capturing());
+    for (uint32_t g : {0x1000u, 0x1000u, 0u, 4u, 6u, 6u | 0x8000u, 0x8000u}) e.capture(g);
+    CHECK(e.capturing());
+    e.capture(0);
+    CHECK(!e.capturing() && e.frames()[3] == (3 | 0x80));
+    // 方向だけ・キーボード
+    e.onKey(MenuKey::Enter);
+    for (uint32_t g : {0u, 8u, 0u}) e.capture(g);
+    CHECK(e.frames()[3] == 4);
+    e.onKey(MenuKey::Enter);
+    for (auto k : {MenuKey::K6, MenuKey::BtnB, MenuKey::BtnA, MenuKey::BtnB, MenuKey::Enter}) e.onKey(k);
+    CHECK(e.frames()[3] == (6 | 0x10) && !e.capturing());
+    // 足す・消す・長さの上限
+    e.onKey(MenuKey::K7);
+    CHECK(e.window().rows.size() == 4 && e.frames().size() == 6);
+    for (int i = 0; i < 20; ++i) e.onKey(MenuKey::Right);
+    CHECK(e.frames().size() == 10);
+    e.onKey(MenuKey::K7);
+    CHECK(e.frames().size() == 10);
+    e.onKey(MenuKey::K9);
+    CHECK(e.window().rows.size() == 3);
+    CHECK(e.onKey(MenuKey::Backspace) && !e.open() && e.slot() == 3);
+    // 最後の 1 行は消せない。長い録画は選んでいるあたりだけ出す
+    InputFrames many;
+    for (int i = 0; i < 100; ++i) many.push_back(static_cast<uint16_t>(i % 2 ? 5 : 6));
+    e.start(many, 1, 2400);
+    CHECK(e.window().rows.size() == 15);
+    e.onKey(MenuKey::Up);
+    CHECK(e.window().rows.back().selected);
+    e.start({5}, 1, 2400);
+    e.onKey(MenuKey::K9);
+    CHECK(e.frames().size() == 1);
+}
+
+TEST(dummy_random_delay) {
+    DummyConfig c;
+    c.playState = AddrExpr::parse("$main+0x10");
+    c.playSlot = AddrExpr::parse("$main+0x14");
+    c.guard.slots = {{1, 1}};
+    c.guard.delay = 2;
+    c.guard.delayRandom = 3;
+    std::mt19937 rng(7);
+    std::map<int, int> seen;
+    for (int n = 0; n < 200; ++n) {
+        DummyDirector d;
+        DummyObs o;
+        o.valid = true; o.actionable = false; o.blockstun = true;
+        d.step(o, c, rng);
+        o.actionable = true; o.blockstun = false;
+        int at = -1;
+        for (int i = 0; i < 20 && at < 0; ++i) if (d.step(o, c, rng).kind == DummyOrder::PlaySlot) at = i;
+        ++seen[at];
+    }
+    CHECK(seen.size() == 4 && seen.begin()->first == 2 && seen.rbegin()->first == 5);
+    DummyConfig r = DummyConfig::fromIni(Ini::parse("[dummy]\nhit_delay_random = 7\nguard_delay_random = 999\n"), nullptr);
+    CHECK(r.hit.delayRandom == 7 && r.guard.delayRandom == 0);
+}
+
+struct ToolGame : FakeGame {
+    static constexpr uint64_t PAUSE = MAIN + 0x30000, INFO = MAIN + 0x40000, REC = MAIN + 0x8000;
+    ToolGame() {
+        ini += "\n[dummy]\nplay_state = $main+0x5000\nplay_slot = $main+0x5004\nrecord_data = $main+0x8000\n"
+               "[scene]\ninfo = $main+0x40000\n"
+               "[tools]\npause_flag = $main+0x30000\nstate_manager = $main+0x20000\npad_slots = $main+0x40C64\nowner_side = $main+0x404A4\n"
+               "[replay]\nmanager = $main+0x600000\nframe = 0x10\nround = 0x14\ncontrol = 0x18\ninputs = 0x100\ninput_frames = 300\nlength = 0x20\nlength_stride = 0x8\n"
+               "[keys]\npad_load_state = 0x2004000\n";
+        FakeState::put(m);
+        m.set<int32_t>(PAUSE, 0);
+        m.set<int32_t>(MAIN + 0x5000, 0); m.set<int32_t>(MAIN + 0x5004, 0);
+        m.set<int32_t>(INFO + 0x454, 1); m.set<int32_t>(INFO + 0x47C, 5); m.set<int32_t>(INFO + 0x4A8, 3);
+        m.set<int32_t>(INFO + 0xC64, 0); m.set<int32_t>(INFO + 0xC68, 1);
+        for (int i = 0; i < 5 * 0x12D4; ++i) m.set<uint8_t>(REC + i, 0);
+    }
+};
+
+static int rowOf(const UiWindow& w, const std::string& label, const std::string& value = "") {
+    int n = 0;
+    for (auto& r : w.rows) {
+        if (r.kind != UiRow::Kind::Field && r.kind != UiRow::Kind::Button) continue;
+        if (r.label == label && (value.empty() || r.value == value)) return n;
+        ++n;
+    }
+    return -1;
+}
+
+TEST(tools_pause_and_step) {
+    ToolGame g;
+    std::vector<std::string> warn;
+    Controller c = makeController(g, &warn);
+    CHECK(warn.empty());
+    double t = 0;
+    auto run = [&](int n) { for (int i = 0; i < n; ++i) { c.tick(g.m, t, 1920, 1080, &g.m); t += 1.0 / 60; } };
+    auto flag = [&] { return g.m.get<int32_t>(ToolGame::PAUSE); };
+    run(5);
+    c.onAction(Action::TogglePause);
+    run(3);
+    CHECK(c.paused() && flag() == 1);
+    c.onAction(Action::StepFrame);   // 1 フレームだけ進む
+    run(1); CHECK(flag() == 0);
+    run(1); CHECK(flag() == 1);
+    int open = 0;                          // 押し続けると、続けて送る
+    for (int i = 0; i < 60; ++i) { c.holdStep(true); run(1); open += flag() == 0; }
+    CHECK(open >= 8 && open <= 12);
+    c.holdStep(false); run(2);
+    CHECK(flag() == 1);
+    // オンラインになったら（試合が消えたら）必ず解く
+    g.m.set<int32_t>(FakeGame::MAIN + 0x1000, 9);
+    run(1);
+    CHECK(!c.paused() && flag() == 0);
+    c.onAction(Action::TogglePause);
+    run(2);
+    CHECK(!c.paused() && flag() == 0);
+    // 止めていないときは、印を触らない
+    g.m.set<int32_t>(ToolGame::PAUSE, 7);
+    run(3);
+    CHECK(flag() == 7);
+    g.m.set<int32_t>(ToolGame::PAUSE, 0);
+    // リプレイでは止められる。動いているときのコマ送りは、まず止める
+    g.m.set<int32_t>(FakeGame::MAIN + 0x1000, 6);
+    run(5);
+    CHECK(c.perm().replayWrites && !c.perm().trainingWrites);
+    c.onAction(Action::StepFrame);
+    run(1);
+    CHECK(c.paused() && flag() == 1);
+    g.m.set<int32_t>(FakeGame::MAIN + 0x1004, 1);  // オンラインの印
+    run(1);
+    CHECK(!c.paused() && flag() == 0);
+    // 設定の読み直しの前には、その場で戻す
+    g.m.set<int32_t>(FakeGame::MAIN + 0x1004, 0);
+    run(5);
+    c.onAction(Action::TogglePause); run(1);
+    CHECK(flag() == 1);
+    c.releasePause(g.m, &g.m);
+    CHECK(!c.paused() && flag() == 0);
+}
+
+TEST(tools_state_slots) {
+    ToolGame g;
+    Controller c = makeController(g, nullptr);
+    double t = 0;
+    auto run = [&](int n) { for (int i = 0; i < n; ++i) { c.tick(g.m, t, 1920, 1080, &g.m); t += 1.0 / 60; } };
+    run(5);
+    c.onToolAction(Action::LoadState, g.m, &g.m);
+    CHECK(c.lastMessage().find("空") != std::string::npos);
+    c.setStatesUsable(false);
+    c.onToolAction(Action::SaveState, g.m, &g.m); c.onToolAction(Action::LoadState, g.m, &g.m);
+    CHECK(c.lastMessage().find("空") != std::string::npos);
+    c.setStatesUsable(true);
+    c.onToolAction(Action::SaveState, g.m, &g.m);
+    CHECK(c.lastMessage().find("保存しました") != std::string::npos);
+    g.m.set<uint8_t>(FakeState::A, 0x99);
+    // アケコンの割り当て（SELECT + C）で読み込む。押しっぱなしでは繰り返さない
+    c.onPad(0, g.m, &g.m); c.onPad(0x2000000, g.m, &g.m);
+    CHECK(g.m.get<uint8_t>(FakeState::A) == 0x99);
+    c.onPad(0x2004000, g.m, &g.m);
+    CHECK(g.m.get<uint8_t>(FakeState::A) == 0);
+    g.m.set<uint8_t>(FakeState::A, 0x99);
+    c.onPad(0x2004000, g.m, &g.m);
+    CHECK(g.m.get<uint8_t>(FakeState::A) == 0x99);
+    // オンラインでは保存も読み込みもしない
+    g.m.set<int32_t>(FakeGame::MAIN + 0x1000, 9);
+    run(3);
+    g.m.writes = 0;
+    c.onToolAction(Action::LoadState, g.m, &g.m);
+    c.onPad(0, g.m, &g.m); c.onPad(0x2004000, g.m, &g.m);
+    CHECK(g.m.writes == 0 && g.m.get<uint8_t>(FakeState::A) == 0x99);
+    // 試合が変わったら、前の状態は使えない
+    g.m.set<int32_t>(FakeGame::MAIN + 0x1000, 5);
+    g.m.set<uint64_t>(FakeGame::MAIN + 0x2000, 0); run(2);
+    g.m.set<uint64_t>(FakeGame::MAIN + 0x2000, FakeGame::P1); run(5);
+    c.onToolAction(Action::LoadState, g.m, &g.m);
+    CHECK(c.lastMessage().find("空") != std::string::npos && g.m.get<uint8_t>(FakeState::A) == 0x99);
+}
+
+TEST(replay_archive_keeps_new_files) {
+    namespace fs = std::filesystem;
+    const fs::path base = fs::temp_directory_path() / "p4im_test_replay", save = base / "Save", dest = base / "keep";
+    std::error_code ec;
+    fs::remove_all(base, ec);
+    CHECK(archiveReplays(save, dest) == 0 && !fs::exists(dest));
+    fs::create_directories(save / "Replay");
+    auto put = [&](const fs::path& p, const char* text, int ageSec) {
+        { std::ofstream f(p, std::ios::binary); f << text; }
+        fs::last_write_time(p, fs::file_time_type::clock::now() - std::chrono::seconds(ageSec));
+    };
+    put(save / "replay_list.dat", "list1", 100);
+    CHECK(archiveReplays(save, dest) == 0);
+    put(save / "Replay" / "replay00.dat", "aaaa", 100);
+    put(save / "Replay" / "replay01.dat", "bbbb", 0);       // 書いたばかり: 次に回す
+    put(save / "Replay" / "other.txt", "x", 100);
+    auto count = [&] { int n = 0; for (auto& e : fs::directory_iterator(dest)) { (void)e; ++n; } return n; };
+    CHECK(archiveReplays(save, dest) == 2 && count() == 2);  // replay00 と一覧
+    CHECK(archiveReplays(save, dest) == 0 && count() == 2);  // もう一度は写さない
+    put(save / "Replay" / "replay00.dat", "cccc", 50);       // 上書きされた: 新しいほうも残る
+    CHECK(archiveReplays(save, dest) == 1 && count() == 3);
+    CHECK(archiveReplays(save, dest, 0) == 1 && count() == 4);
+    fs::remove_all(base, ec);
+}
+
+// リプレイ: 巻き戻しと、途中からの操作
+TEST(replay_rewind_and_take_over) {
+    ToolGame g;
+    // 状態に含まれる範囲の一つを、リプレイの管理データにする（実物と同じ）
+    constexpr uint64_t RP = 0x700000000ull;
+    constexpr int kLen = 200;
+    g.m.set<uint64_t>(FakeState::MGR + 0x600 + 3 * 0x400, RP); g.m.set<uint64_t>(FakeState::MGR + 0x600 + 3 * 0x400 + 8, 0x1000);
+    g.m.set<uint64_t>(FakeState::MGR + 0x600 + 3 * 0x400 + 16, 0);
+    g.ini = Ini::setValue(g.ini, "replay", "manager", "0x700000000");
+    for (int i = 0; i < 0x1000; i += 4) g.m.set<int32_t>(RP + i, 0);
+    auto input = [&](int round, int side, int f) { return RP + 0x100 + 2 * static_cast<uint64_t>((round * 2 + side) * 300 + f); };
+    for (int s : {0, 1}) for (int f = 0; f < kLen; ++f) g.m.set<uint16_t>(input(0, s, f), static_cast<uint16_t>(0x10 + s));
+    g.m.set<int32_t>(RP + 0x20, kLen);
+    g.m.set<int32_t>(FakeGame::MAIN + 0x1000, 6);  // リプレイ
+    std::vector<std::string> warn;
+    Controller c = makeController(g, &warn);
+    CHECK(warn.empty());
+    double t = 0;
+    // ゲーム役: 止まっていなければ 1 フレーム進む
+    std::vector<uint16_t> played[2];
+    auto run = [&](int n) {
+        for (int i = 0; i < n; ++i) {
+            if (g.m.get<int32_t>(ToolGame::PAUSE) == 0) {
+                const int f = g.m.get<int32_t>(RP + 0x10), r = g.m.get<int32_t>(RP + 0x14);
+                for (int s : {0, 1}) played[s].push_back(f < g.m.get<int32_t>(RP + 0x20 + r * 8) ? g.m.get<uint16_t>(input(r, s, f)) : uint16_t{5});
+                g.m.set<int32_t>(RP + 0x10, f + 1);
+            }
+            c.tick(g.m, t, 1920, 1080, &g.m); t += 1.0 / 60;
+        }
+    };
+    auto frame = [&] { return g.m.get<int32_t>(RP + 0x10); };
+    c.onPad(0, g.m, &g.m);
+    run(5);
+    CHECK(c.perm().replayWrites);
+    c.onToolAction(Action::LoadState, g.m, &g.m);
+    CHECK(c.lastMessage().find("まだ操作を始めていません") != std::string::npos);
+    run(150);
+    CHECK(frame() == 155);
+    // 画面: リプレイ用の行だけが出る
+    c.onToolAction(Action::ToggleTools, g.m, &g.m);
+    CHECK(c.toolsOpen() && rowOf(c.toolsWindow(), "巻き戻し") >= 0 && rowOf(c.toolsWindow(), "番号") < 0 && rowOf(c.toolsWindow(), "メモリー") < 0);
+    auto go = [&](const std::string& label) {
+        const int to = rowOf(c.toolsWindow(), label);
+        CHECK(to >= 0);
+        for (int i = 0; i < 40; ++i) c.onToolKey(MenuKey::Up, g.m, &g.m);
+        for (int i = 0; i < 40; ++i) { const auto w = c.toolsWindow(); int n = 0, at = -1; for (auto& r : w.rows) { if (r.kind != UiRow::Kind::Field && r.kind != UiRow::Kind::Button) continue; if (r.selected) at = n; ++n; } if (at == to) return; c.onToolKey(MenuKey::Down, g.m, &g.m); }
+        CHECK(false);
+    };
+    go("巻き戻し");
+    c.onToolKey(MenuKey::Left, g.m, &g.m);
+    const int first = frame();
+    CHECK(first < 130 && first > 60);
+    c.onToolKey(MenuKey::Left, g.m, &g.m);
+    CHECK(frame() == first - 60);
+    c.onToolKey(MenuKey::Right, g.m, &g.m);
+    CHECK(frame() == first);
+    c.onToolKey(MenuKey::K7, g.m, &g.m);      // いちばん前まで
+    CHECK(frame() >= 1 && frame() < 60);
+    // 2P 側を選んで、ここから操作
+    go("操作する側"); c.onToolKey(MenuKey::Right, g.m, &g.m);
+    auto ini = c.takeToolIni();
+    CHECK(ini.size() == 1 && ini[0].section == "replay" && ini[0].key == "side" && ini[0].value == "2");
+    c.onToolKey(MenuKey::Backspace, g.m, &g.m);
+    run(20);
+    const int from = frame();
+    c.onToolAction(Action::SaveState, g.m, &g.m);
+    CHECK(c.replayTaking() && !c.replaySink());
+    played[0].clear(); played[1].clear();
+    c.onPad(4 | 2 | 0x1000, g.m, &g.m);        // 3A
+    run(45);
+    CHECK(frame() <= from + 1);                // 構える間は止まっている
+    run(30);
+    CHECK(frame() > from + 20 && c.replaySink() == input(0, 1, frame()));
+    CHECK(played[1].back() == (3 | 0x10) && played[0].back() == 0x10);
+    g.m.set<int32_t>(RP + 0x18, 2);            // 早送りになっても戻す
+    run(1); CHECK(g.m.get<int32_t>(RP + 0x18) == 0);
+    // 記録の終わりを過ぎても操作できる。相手は入力なし
+    c.onPad(8, g.m, &g.m);
+    run(kLen + 20 - frame());
+    CHECK(frame() > kLen && played[1].back() == 4 && played[0].back() == 5);
+    // やり直し
+    c.onToolAction(Action::LoadState, g.m, &g.m);
+    CHECK(frame() == from && c.replayTaking() && g.m.get<uint16_t>(input(0, 1, from + 5)) == 0x11);
+    run(80);
+    CHECK(frame() > from && played[1].back() == 4);
+    // やめる: 元のリプレイの続き
+    c.onToolAction(Action::SaveState, g.m, &g.m);
+    CHECK(!c.replayTaking() && frame() == from);
+    run(30);
+    CHECK(played[1].back() == 0x11 && g.m.get<int32_t>(RP + 0x20) == kLen);
+    // オンラインの印が出たら、何も書かない
+    c.onToolAction(Action::SaveState, g.m, &g.m);
+    run(60);
+    g.m.set<int32_t>(FakeGame::MAIN + 0x1004, 1);
+    run(2);
+    g.m.writes = 0;
+    run(5);
+    CHECK(!c.replayTaking() && !c.replaySink());
+    c.onToolAction(Action::SaveState, g.m, &g.m);
+    CHECK(!c.replayTaking());
+}
+
+// ---------------------------------------------------------------- カラー編集・体力ゲージ・曲・描画設定
+
+TEST(color_edit_math) {
+    CHECK(tuneColor(0xFFFF0000, {120, 0, 0}) == 0xFF00FF00);
+    CHECK(tuneColor(0xFF00FF00, {-120, 0, 0}) == 0xFFFF0000);
+    CHECK(tuneColor(0x80FF0000, {0, -100, 0}) == 0x80FFFFFF);
+    CHECK(tuneColor(0xFF336699, {0, 0, -100}) == 0xFF000000);
+    CHECK(tuneColor(0xFF336699, {}) == 0xFF336699);
+    for (uint32_t c : {0xFF000000u, 0xFFFFFFFFu, 0xFF123456u, 0xFFC08040u})
+        for (int h : {-180, -30, 60, 180}) CHECK((tuneColor(c, {h, 0, 0}) >> 24) == 0xFF);
+    PaletteColors p{};
+    for (uint32_t i = 1; i <= 4; ++i) p[i] = 0xFF000000 | (250 - i * 40) << 16;             // 赤 4 段
+    for (uint32_t i = 5; i <= 8; ++i) p[i] = 0xFF000000 | (250 - (i - 4) * 40);             // 青 4 段（最初で明るさが下がるだけ）
+    for (uint32_t i = 9; i <= 12; ++i) { const uint32_t v = 250 - (i - 8) * 40; p[i] = 0xFF000000 | v << 16 | v << 8 | v; }
+    for (uint32_t i = 13; i < 256; ++i) p[i] = 0xFF000000;
+    const auto parts = colorParts(p);
+    CHECK(parts.size() >= 2 && parts[0].first == 1);
+    int sum = 0;
+    for (auto& a : parts) { CHECK(a.first >= 1 && a.count >= 1 && a.count <= 16 && a.first + a.count <= 256); sum += a.count; }
+    CHECK(sum <= 255);
+    bool gray = false;
+    for (auto& a : parts) gray = gray || a.first == 9;
+    CHECK(gray);
+    PaletteColors q{};                               // 使っていない番号（ピンク）と灰色の目盛りは数えない
+    for (uint32_t i = 1; i < 256; ++i) q[i] = i < 5 ? 0xFF000000 | (250 - i * 40) << 8 : i < 7 ? 0xFF3040FF - i : i < 128 ? 0xFFFF00FF : 0xFF000000 | i * 0x010101;
+    CHECK(colorParts(q).size() == 2 && colorParts(q)[0].first == 1 && colorParts(q)[1] == (ColorPart{5, 2}));
+    CHECK(tuneColor(0xFFFF00FF, {60, 0, 0}) == 0xFFFF00FF);
+    ColorEdit e;
+    e.set({}, {120, 0, 0});
+    e.set({5, 4}, {0, -100, 0});
+    const auto out = e.apply(p);
+    CHECK(out[0] == p[0] && out[1] == tuneColor(p[1], {120, 0, 0}));
+    CHECK(out[5] == tuneColor(p[5], {0, -100, 0}));   // 部分の調整が全体より優先
+    CHECK(e.text() == "all:120:0:0 5-8:0:-100:0");
+    auto back = ColorEdit::parse(e.text());
+    CHECK(back && back->text() == e.text() && back->apply(p) == out);
+    CHECK(!ColorEdit::parse("5-8:1:2") && !ColorEdit::parse("0-8:1:2:3") && !ColorEdit::parse("9-8:1:2:3") && !ColorEdit::parse("x"));
+    e.set({5, 4}, {}); e.set({}, {});
+    CHECK(e.empty() && e.text().empty());
+    ColorBook b;
+    b.load("[colors]\n0.26.body = all:30:0:0\n19.0.persona = 5-8:0:10:0\n3.1.body = broken\n");
+    CHECK(b.get("0.26.body").whole.hue == 30 && b.get("19.0.persona").parts.size() == 1 && b.get("3.1.body").empty());
+    b.edit("0.26.body") = {};
+    b.edit("5.2.body").set({}, {0, 0, 10});
+    ColorBook c;
+    c.load(b.save("[colors]\n0.26.body = all:30:0:0\n19.0.persona = 5-8:0:10:0\n"));
+    CHECK(c.get("0.26.body").empty() && c.get("5.2.body").whole.val == 10 && c.get("19.0.persona").parts.size() == 1);
+}
+
+struct ColorGame : ToolGame {
+    static constexpr uint64_t TEX = MAIN + 0x700000, BANK = MAIN + 0x710000, ARR = MAIN + 0x740000, OBJ = MAIN + 0x741000, ITEMS = MAIN + 0x742000,
+                              PAL = MAIN + 0x750000, HUD = MAIN + 0x748000, SEL = MAIN + 0x760000;
+    static uint64_t pal(int side, int sub) { return PAL + static_cast<uint64_t>(side * 2 + sub) * 0x2000; }
+    ColorGame() {
+        ini += "[color]\ntextures = $main+0x700000\nbanks = $main+0x710000\n";
+        const std::string at = "[tools]\n";
+        ini.insert(ini.find(at) + at.size(), "hud_flag = $main+0x748000\nbgm_live = true\n");
+        const std::string sc = "[scene]\n";
+        ini.insert(ini.find(sc) + sc.size(), "select = $main+0x760000\n");
+        m.set<uint32_t>(HUD, 4);
+        m.set<uint64_t>(TEX, ARR); m.set<int32_t>(TEX + 8, 3000); m.set<int32_t>(TEX + 0xC, 10);
+        for (int s = 0; s < 2; ++s) {
+            const uint64_t obj = OBJ + 0x100 * static_cast<uint64_t>(s), items = ITEMS + 0x1000 * static_cast<uint64_t>(s), in = INFO + 0x28 * static_cast<uint64_t>(s);
+            m.set<int32_t>(BANK + 0xBCC0 * static_cast<uint64_t>(s) + 0x18, 256);
+            m.set<int32_t>(BANK + 0xBCC0 * static_cast<uint64_t>(s) + 0x824, 3 + s);
+            m.set<uint64_t>(ARR + 8 * static_cast<uint64_t>(3 + s), obj);
+            m.set<uint64_t>(obj + 8, items); m.set<int32_t>(obj + 0x14, 256);
+            m.set<int32_t>(in + 0x460, 2); m.set<int32_t>(in + 0x464, 2);
+            for (int sub = 0; sub < 2; ++sub) {
+                m.set<uint64_t>(items + 8 * static_cast<uint64_t>(2 * 8 + sub), pal(s, sub));
+                m.set<int32_t>(pal(s, sub) + 0x1048, 256); m.set<int32_t>(pal(s, sub) + 0x104C, 32);
+                reload(s, sub);
+            }
+        }
+        m.set<int32_t>(INFO + 0x4AC, 7);
+        m.set<int32_t>(SEL + 0x740, 3);
+        const int32_t ids[3] = {5, 7, 9};
+        for (int i = 0; i < 3; ++i) m.set<int32_t>(SEL + 0x4CC + 4 * static_cast<uint64_t>(i), ids[i]);
+    }
+    static uint32_t orig(int i) { return i == 0 ? 0x0000FF00u : 0xFF000000u | static_cast<uint32_t>(255 - (i % 16) * 12) << 16 | 0x20; }
+    void reload(int s, int sub) {  // ゲームが元の色を読み直した
+        m.set<int32_t>(pal(s, sub) + 0x14, 0);
+        for (int i = 0; i < 256; ++i) for (uint64_t at : {uint64_t{0x48}, uint64_t{0x848}}) m.set<uint32_t>(pal(s, sub) + at + 4 * static_cast<uint64_t>(i), orig(i));
+    }
+};
+
+static void goRow(Controller& c, FakeMemory& m, const char* label) {
+    for (int i = 0; i < 40; ++i) {
+        for (auto& r : c.toolsWindow().rows) if (r.selected && r.label == label) return;
+        c.onToolKey(MenuKey::Down, m, &m);
+    }
+    CHECK(false);
+}
+
+TEST(color_edit_in_game) {
+    ColorGame g;
+    std::vector<std::string> warn;
+    Controller c = makeController(g, &warn);
+    CHECK(warn.empty());
+    double t = 0;
+    auto run = [&](int n) { for (int i = 0; i < n; ++i) { c.tick(g.m, t, 1920, 1080, &g.m); t += 1.0 / 60; } };
+    auto base = [&](int s, int sub, int i) { return g.m.get<uint32_t>(ColorGame::pal(s, sub) + 0x48 + 4 * static_cast<uint64_t>(i)); };
+    auto work = [&](int s, int sub, int i) { return g.m.get<uint32_t>(ColorGame::pal(s, sub) + 0x848 + 4 * static_cast<uint64_t>(i)); };
+    run(20);
+    CHECK(base(0, 0, 1) == ColorGame::orig(1) && g.m.get<int32_t>(ColorGame::pal(0, 0) + 0x14) == 0);  // 何も変えていなければ書かない
+    c.onToolAction(Action::ToggleTools, g.m, &g.m); CHECK(c.toolsOpen());
+    goRow(c, g.m, "カラー"); c.onToolKey(MenuKey::Enter, g.m, &g.m); run(1);
+    CHECK(c.toolsWindow().title == "カラー編集");
+    goRow(c, g.m, "色合い"); c.onToolKey(MenuKey::K9, g.m, &g.m); run(1);
+    const uint32_t want = tuneColor(ColorGame::orig(1), {30, 0, 0});
+    CHECK(want != ColorGame::orig(1) && base(0, 0, 1) == want && work(0, 0, 1) == want);
+    CHECK(base(0, 0, 0) == ColorGame::orig(0));                      // 透明の色は変えない
+    CHECK(base(0, 1, 1) == ColorGame::orig(1) && base(1, 0, 1) == ColorGame::orig(1));
+    CHECK(g.m.get<int32_t>(ColorGame::pal(0, 0) + 0x14) == 1);
+    CHECK(c.colorsChanged());
+    // ゲームがメガネの色で上書きした所は、色を変えないかぎり書き直さない
+    g.m.set<uint32_t>(ColorGame::pal(0, 0) + 0x848 + 4 * 40, 0xFF010203);
+    run(5); CHECK(work(0, 0, 40) == 0xFF010203);
+    // 部分を選ぶと光り、そのあと元に戻る
+    goRow(c, g.m, "部分"); c.onToolKey(MenuKey::Right, g.m, &g.m);
+    bool flash = false;
+    for (int i = 0; i < 60; ++i) { run(1); flash = flash || work(0, 0, 1) == 0xFFFF40FF; CHECK(base(0, 0, 1) == want); }
+    CHECK(flash && work(0, 0, 1) == want);
+    bool swatch = false;
+    for (auto& r : c.toolsWindow().rows) swatch = swatch || (r.label == "部分" && !r.swatches.empty() && r.swatches[0] == want);
+    CHECK(swatch);
+    // ゲームが読み直しても、また付く。閉じていても付く
+    c.onToolKey(MenuKey::Backspace, g.m, &g.m); CHECK(c.toolsOpen() && c.toolsWindow().title == "ツール");
+    c.onToolKey(MenuKey::Backspace, g.m, &g.m); CHECK(!c.toolsOpen());
+    g.reload(0, 0); run(15);
+    CHECK(base(0, 0, 1) == want && work(0, 0, 1) == want);
+    // 保存して読み直すと同じになる。別のカラーには付かない
+    const std::string text = c.saveColors("[colors]\n");
+    CHECK(text.find("1.2.body = all:30:0:0") != std::string::npos);
+    // 設定の読み直しの前に、元の色へ戻す
+    c.releaseColors(g.m, &g.m);
+    CHECK(base(0, 0, 1) == ColorGame::orig(1) && work(0, 0, 1) == ColorGame::orig(1));
+    Controller d = makeController(g, nullptr);
+    d.loadColors(text);
+    for (int i = 0; i < 20; ++i) { d.tick(g.m, t, 1920, 1080, &g.m); t += 1.0 / 60; }
+    CHECK(base(0, 0, 1) == want && base(1, 0, 1) == ColorGame::orig(1));
+    // 使わないにすると元の色
+    d.onToolAction(Action::ToggleTools, g.m, &g.m);
+    goRow(d, g.m, "カラー"); d.onToolKey(MenuKey::Enter, g.m, &g.m);
+    goRow(d, g.m, "自作カラー"); d.onToolKey(MenuKey::Enter, g.m, &g.m);
+    for (int i = 0; i < 3; ++i) { d.tick(g.m, t, 1920, 1080, &g.m); t += 1.0 / 60; }
+    CHECK(base(0, 0, 1) == ColorGame::orig(1) && work(0, 0, 1) == ColorGame::orig(1));
+}
+
+static void writeBytes(const std::filesystem::path& p, const std::string& b) {
+    std::filesystem::create_directories(p.parent_path());
+    std::ofstream(p, std::ios::binary) << b;
+}
+static PaletteFile testPalette(int chara, uint32_t body, uint32_t persona) {
+    PaletteFile f;
+    f.chara = chara;
+    f.name = "名前";
+    f.creator = "作者";
+    f.pal[0].emplace().fill(body);
+    if (persona) f.pal[1].emplace().fill(persona);
+    return f;
+}
+static std::string hplBytes(uint32_t c) {
+    std::string b("HPAL", 4);
+    b.resize(0x20, '\0');
+    for (int i = 0; i < 256; ++i) b.append(reinterpret_cast<const char*>(&c), 4);
+    return b;
+}
+
+TEST(palette_file_format) {
+    PaletteFile f = testPalette(7, 0xFF112233, 0xFF445566);
+    f.note = std::string(80, 'x');
+    f.pal[5].emplace().fill(0xFF778899);
+    const std::string b = serializePalette(f);
+    CHECK(b.size() == 8344 && b.substr(0, 6) == "P4U2PL" && b[16] == 7 && static_cast<uint8_t>(b[18]) == 0x23);
+    CHECK(static_cast<uint8_t>(b[0x95]) == 0x33 && static_cast<uint8_t>(b[0x98]) == 0xFF);  // B G R A
+    std::string err;
+    auto g = parsePalette(b, &err);
+    CHECK(g && g->chara == 7 && g->name == "名前" && g->creator == "作者" && g->note.size() == 63);
+    CHECK(g && g->pal == f.pal);
+    // おかしなもの
+    for (size_t n : {size_t{0}, size_t{5}, size_t{20}, b.size() - 1, b.size() + 1}) CHECK(!parsePalette(b.size() >= n ? b.substr(0, n) : b + "x", &err));
+    std::string x = b; x[16] = 22; CHECK(!parsePalette(x, &err));
+    x = b; x[17] = -1; CHECK(!parsePalette(x, &err));
+    x = b; x[18] = 0; CHECK(!parsePalette(x, &err));
+    x = b; x.replace(0, 8, std::string("IMPLCF\0\0", 8)); err.clear();
+    CHECK(!parsePalette(x, &err) && err.find("BBCF") != std::string::npos);
+    x = b; x.replace(20, 6, "a\n\xE3\x81" "b\x01"); x[26] = 0;  // 制御文字と、途中で切れた文字は落とす
+    g = parsePalette(x, &err); CHECK(g && g->name == "ab");
+    f.name = "あいうえおかきくけこさ";                               // 33 バイト。字の途中では切らない
+    g = parsePalette(serializePalette(f), &err); CHECK(g && g->name == "あいうえおかきくけこ");
+    CHECK(parseHpl(hplBytes(0xFF010203)) && (*parseHpl(hplBytes(0xFF010203)))[9] == 0xFF010203);
+    CHECK(!parseHpl(hplBytes(1).substr(1)) && !parseHpl(std::string(0x420, 'x')));
+}
+
+TEST(palette_library) {
+    namespace fs = std::filesystem;
+    const fs::path dir = fs::temp_directory_path() / "p4u2im_test_palettes";
+    std::error_code ec;
+    fs::remove_all(dir, ec);
+    PaletteLibrary lib;
+    lib.setDir(dir);
+    CHECK(lib.makeFolders() && fs::is_directory(dir / "Mitsuru") && fs::is_directory(dir / "Sho (No Persona)"));
+    std::set<std::string> folders;
+    for (int i = 0; i < kCharaCount; ++i) folders.insert(paletteFolder(i));
+    CHECK(folders.size() == static_cast<size_t>(kCharaCount));
+    writeBytes(dir / "Mitsuru" / fs::u8path("氷.p4pl"), serializePalette(testPalette(7, 1, 2)));
+    writeBytes(dir / "b.p4pl", serializePalette(testPalette(7, 3, 0)));                  // フォルダの外でも、中のキャラ番号で分かる
+    writeBytes(dir / "Yukiko" / "red_00.hpl", hplBytes(5));
+    writeBytes(dir / "Yukiko" / "red_01.hpl", hplBytes(6));
+    writeBytes(dir / "Yukiko" / "plain.hpl", hplBytes(7));
+    writeBytes(dir / "ka05_00.hpl", hplBytes(8));                                        // ゲームの中の名前のまま
+    writeBytes(dir / "unknown.hpl", hplBytes(9));
+    writeBytes(dir / "Mitsuru" / "a;b.p4pl", serializePalette(testPalette(7, 1, 2)));
+    writeBytes(dir / "Mitsuru" / "broken.p4pl", "x");
+    writeBytes(dir / "Mitsuru" / "Vergil.cfpl", std::string("IMPLCF\0\0", 8) + std::string(8336, 'x'));
+    writeBytes(dir / "Mitsuru" / "memo.txt", "x");
+    std::vector<std::string> bad;
+    lib.refresh(&bad);
+    CHECK(bad.size() == 4);
+    CHECK(lib.forChara(7).size() == 2 && lib.forChara(3).size() == 2 && lib.forChara(4).size() == 1 && lib.forChara(0).empty());
+    const auto* red = lib.find("Yukiko/red.hpl");
+    CHECK(red && red->title == "red" && red->file.pal[0] && red->file.pal[1] && !red->file.pal[2] && (*red->file.pal[1])[3] == 6);
+    CHECK(lib.find("Mitsuru/氷.p4pl") && !lib.find("") && !lib.find("x"));
+    const auto a = lib.save(testPalette(7, 9, 0), "Mitsuru_c01"), b = lib.save(testPalette(7, 10, 0), "Mitsuru_c01");
+    CHECK(a && b && *a == "Mitsuru/Mitsuru_c01.p4pl" && *b == "Mitsuru/Mitsuru_c01_2.p4pl");
+    lib.refresh();
+    CHECK(lib.forChara(7).size() == 4 && lib.find(*b) && (*lib.find(*b)->file.pal[0])[1] == 10);
+    fs::remove_all(dir, ec);
+}
+
+TEST(palette_file_in_game) {
+    namespace fs = std::filesystem;
+    const fs::path dir = fs::temp_directory_path() / "p4u2im_test_palettes2";
+    std::error_code ec;
+    fs::remove_all(dir, ec);
+    writeBytes(dir / "Yosuke" / "A.p4pl", serializePalette(testPalette(1, 0xFF101010, 0xFF202020)));
+    PaletteFile fx = testPalette(1, 0xFF303030, 0);
+    fx.pal[2].emplace().fill(0xFF404040);
+    writeBytes(dir / "Yosuke" / "B.p4pl", serializePalette(fx));
+    writeBytes(dir / "Chie" / "C.p4pl", serializePalette(testPalette(2, 0xFF505050, 0)));
+    ColorGame g;
+    const uint64_t fxPal = ColorGame::PAL + 0x10000;                 // 1P のエフェクト（3 枚目の表）
+    g.m.set<uint64_t>(ColorGame::ITEMS + 8 * (2 * 8 + 2), fxPal);
+    g.m.set<int32_t>(fxPal + 0x1048, 256); g.m.set<int32_t>(fxPal + 0x104C, 32);
+    for (int i = 0; i < 256; ++i) for (uint64_t at : {uint64_t{0x48}, uint64_t{0x848}}) g.m.set<uint32_t>(fxPal + at + 4 * static_cast<uint64_t>(i), 0xFF0A0A0A);
+    Controller c = makeController(g, nullptr);
+    std::vector<std::string> bad;
+    c.setPaletteDir(dir, &bad); CHECK(bad.empty());
+    double t = 0;
+    auto run = [&](Controller& k, int n) { for (int i = 0; i < n; ++i) { k.tick(g.m, t, 1920, 1080, &g.m); t += 1.0 / 60; } };
+    auto at = [&](uint64_t pal, bool work, int i) { return g.m.get<uint32_t>(pal + (work ? 0x848 : 0x48) + 4 * static_cast<uint64_t>(i)); };
+    const uint64_t body = ColorGame::pal(0, 0), persona = ColorGame::pal(0, 1), other = ColorGame::pal(1, 0);
+    g.m.set<uint32_t>(body + 0x848 + 4 * 40, 0xFF010203);           // 選んだメガネの色
+    run(c, 20);
+    auto value = [&](const char* label) { for (auto& r : c.toolsWindow().rows) if (r.label == label) return r.value; return std::string("?"); };
+    c.onToolAction(Action::ToggleTools, g.m, &g.m);
+    goRow(c, g.m, "カラー"); c.onToolKey(MenuKey::Enter, g.m, &g.m); run(c, 1);
+    CHECK(value("パレット") == "ゲームの色");
+    goRow(c, g.m, "パレット"); c.onToolKey(MenuKey::Right, g.m, &g.m); run(c, 1);
+    CHECK(value("パレット") == "A" && c.colorsChanged());
+    CHECK(at(body, false, 1) == 0xFF101010 && at(body, true, 1) == 0xFF101010 && at(persona, true, 1) == 0xFF202020);
+    CHECK(at(body, true, 0) == ColorGame::orig(0));                 // 透明の色はそのまま
+    CHECK(at(body, true, 40) == 0xFF010203);                        // メガネは選んだ色のまま
+    CHECK(at(other, true, 1) == ColorGame::orig(1) && at(fxPal, true, 1) == 0xFF0A0A0A);
+    // 次のファイル: ペルソナは無いので元に戻り、エフェクトが変わる。千枝のファイルは出てこない
+    c.onToolKey(MenuKey::Right, g.m, &g.m); run(c, 1);
+    CHECK(value("パレット") == "B" && at(body, true, 1) == 0xFF303030 && at(persona, true, 1) == ColorGame::orig(1) && at(fxPal, true, 1) == 0xFF404040);
+    // ファイルの色の上から調整して、書き出す
+    goRow(c, g.m, "明るさ"); c.onToolKey(MenuKey::K9, g.m, &g.m); run(c, 1);
+    const uint32_t tuned = tuneColor(0xFF303030, {0, 0, 30});
+    CHECK(tuned != 0xFF303030 && at(body, true, 1) == tuned);
+    PaletteColors shown; shown.fill(1);
+    c.tintPreview(1, 2, false, shown); CHECK(shown[1] == tuned);
+    shown.fill(1); c.tintPreview(1, 3, false, shown); CHECK(shown[1] == 1);
+    goRow(c, g.m, "書き出す"); c.onToolKey(MenuKey::Enter, g.m, &g.m);
+    CHECK(c.toolsWindow().caption.find("Yosuke/Yosuke_c03.p4pl") != std::string::npos);
+    std::ifstream in(dir / "Yosuke" / "Yosuke_c03.p4pl", std::ios::binary);
+    std::stringstream ss; ss << in.rdbuf(); in.close();
+    auto saved = parsePalette(ss.str(), nullptr);
+    CHECK(saved && saved->chara == 1 && saved->pal[0] && (*saved->pal[0])[1] == tuned && saved->pal[1] && (*saved->pal[1])[1] == ColorGame::orig(1) && saved->pal[2] && (*saved->pal[2])[1] == 0xFF404040 && !saved->pal[3]);
+    // ゲームが読み直しても付く。設定にも残る
+    c.onToolKey(MenuKey::Backspace, g.m, &g.m); c.onToolKey(MenuKey::Backspace, g.m, &g.m);
+    g.reload(0, 0); run(c, 15); CHECK(at(body, false, 1) == tuned && at(body, true, 1) == tuned);
+    const std::string text = c.saveColors("[colors]\n[files]\n");
+    CHECK(text.find("1.2.body = Yosuke/B.p4pl") != std::string::npos && text.find("1.2.body@file = all:0:0:30") != std::string::npos);
+    c.releaseColors(g.m, &g.m);
+    CHECK(at(body, false, 1) == ColorGame::orig(1) && at(body, true, 1) == ColorGame::orig(1) && at(fxPal, false, 1) == 0xFF0A0A0A && at(fxPal, true, 1) == 0xFF0A0A0A);
+    Controller d = makeController(g, nullptr);
+    d.loadColors(text); d.setPaletteDir(dir, nullptr); run(d, 20);
+    CHECK(at(body, true, 1) == tuned && at(fxPal, true, 1) == 0xFF404040);
+    d.releaseColors(g.m, &g.m);
+    // ファイルが無くなったら、ゲームの色のまま
+    fs::remove(dir / "Yosuke" / "B.p4pl");
+    Controller e = makeController(g, nullptr);
+    e.loadColors(text); e.setPaletteDir(dir, nullptr); run(e, 20);
+    CHECK(at(body, true, 1) == ColorGame::orig(1) && at(fxPal, true, 1) == 0xFF0A0A0A);
+    // 自作カラーを「使わない」にしていても、ファイルを選んだら「使う」になる
+    g.ini += "\n[color]\nuse = false\n";
+    Controller h = makeController(g, nullptr);
+    h.setPaletteDir(dir, nullptr); run(h, 20);
+    h.onToolAction(Action::ToggleTools, g.m, &g.m);
+    goRow(h, g.m, "カラー"); h.onToolKey(MenuKey::Enter, g.m, &g.m); run(h, 1);
+    h.takeToolIni();
+    goRow(h, g.m, "パレット"); h.onToolKey(MenuKey::Right, g.m, &g.m); run(h, 1);
+    const auto on = h.takeToolIni();
+    CHECK(at(body, true, 1) == 0xFF101010 && on.size() == 1 && on[0].key == "use" && on[0].value == "true");
+    fs::remove_all(dir, ec);
+}
+
+TEST(color_edit_single) {
+    ColorEdit e;
+    e.set({5, 1}, {10, 0, 0});
+    e.set({4, 4}, {0, 20, 0});   // 後から部分を変えても、1 色だけの調整が残る
+    e.set({}, {0, 0, 5});
+    CHECK(e.shown({5, 1}).hue == 10 && e.shown({6, 1}).sat == 20 && e.shown({9, 1}).val == 5 && e.get({6, 1}).zero());
+    PaletteColors p; p.fill(0xFF804020);
+    const auto o = e.apply(p);
+    CHECK(o[5] == tuneColor(p[5], {10, 0, 0}) && o[6] == tuneColor(p[6], {0, 20, 0}) && o[9] == tuneColor(p[9], {0, 0, 5}));
+    CHECK(e.touches(4) && !e.touches(8));
+}
+
+TEST(color_edit_needs_training) {
+    ColorGame g;
+    g.m.set<int32_t>(FakeGame::MAIN + 0x1000, 77);  // 知らないモード
+    Controller c = makeController(g, nullptr);
+    c.loadColors("[colors]\n1.2.body = all:30:0:0\n");
+    for (int i = 0; i < 60; ++i) c.tick(g.m, i / 60.0, 1920, 1080, &g.m);
+    CHECK(g.m.get<uint32_t>(ColorGame::pal(0, 0) + 0x48 + 4) == ColorGame::orig(1));
+    CHECK(g.m.get<int32_t>(ColorGame::pal(0, 0) + 0x14) == 0 && g.m.get<uint32_t>(ColorGame::HUD) == 4);
+}
+
+TEST(tools_hud_bgm_graphics) {
+    ColorGame g;
+    Controller c = makeController(g, nullptr);
+    double t = 0;
+    int64_t frame = 0;
+    auto run = [&](int n, bool moving = true) {
+        for (int i = 0; i < n; ++i) { if (moving) g.m.set<int64_t>(FakeGame::P1 + 8, ++frame); c.tick(g.m, t, 1920, 1080, &g.m); t += 1.0 / 60; }
+    };
+    auto hud = [&] { return g.m.get<uint32_t>(ColorGame::HUD); };
+    run(5);
+    c.onToolAction(Action::ToggleTools, g.m, &g.m);
+    CHECK(rowOf(c.toolsWindow(), "曲") < 0);         // 使えると分かるまでは出さない
+    c.setBgmUsable(true);
+    goRow(c, g.m, "曲");
+    CHECK(!c.takeBgm());
+    c.onToolKey(MenuKey::Right, g.m, &g.m); CHECK(!c.takeBgm());   // 選んだだけでは鳴らさない
+    c.onToolKey(MenuKey::Enter, g.m, &g.m);
+    auto id = c.takeBgm();
+    CHECK(id && *id == 9 && !c.takeBgm());
+    CHECK(c.scene().setBgm(g.m, g.m, 9) && g.m.get<int32_t>(ToolGame::INFO + 0x4AC) == 9);
+    c.onToolKey(MenuKey::Right, g.m, &g.m); c.onToolKey(MenuKey::Enter, g.m, &g.m);
+    id = c.takeBgm(); CHECK(id && *id == 5);                        // 端まで行ったら最初へ
+    goRow(c, g.m, "体力ゲージ"); c.onToolKey(MenuKey::Enter, g.m, &g.m); run(1);
+    CHECK(hud() == 5);                                              // ほかのビットは変えない
+    c.onToolKey(MenuKey::Enter, g.m, &g.m); run(1); CHECK(hud() == 4);
+    c.onToolKey(MenuKey::Enter, g.m, &g.m); run(1); CHECK(hud() == 5);
+    c.releaseHud(g.m, &g.m); CHECK(hud() == 4);
+    g.m.set<uint32_t>(ColorGame::HUD, 5); run(3); CHECK(hud() == 5);  // ゲームが立てた印は消さない
+    g.m.set<uint32_t>(ColorGame::HUD, 4);
+    (void)c.takeToolIni();
+    goRow(c, g.m, "垂直同期"); c.onToolKey(MenuKey::Right, g.m, &g.m);
+    CHECK(c.settings().graphics.vsync == 0);
+    c.onToolKey(MenuKey::Right, g.m, &g.m); CHECK(c.settings().graphics.vsync == 1);
+    c.onToolKey(MenuKey::Right, g.m, &g.m); CHECK(c.settings().graphics.vsync == -1);
+    c.onToolKey(MenuKey::Left, g.m, &g.m); CHECK(c.settings().graphics.vsync == 1);
+    const auto ch = c.takeToolIni();
+    CHECK(ch.size() == 4 && ch[3].key == "vsync" && ch[3].value == "on");
+    CHECK(Settings::fromIni(Ini::parse("[graphics]\nvsync = off\n"), nullptr).graphics.vsync == 0);
+    CHECK(Settings::fromIni(Ini::parse("[graphics]\nvsync = game\n"), nullptr).graphics.vsync == -1);
+}
+
+TEST(reserved_keys) {
+    uint8_t t[256];
+    for (auto& x : t) x = 0x72;                      // 本物の表と同じ並びの一部
+    for (int i = 0; i < 26; ++i) t['A' + i] = static_cast<uint8_t>(i);
+    t[0x09] = 57; t[0x08] = 65; t[0x24] = 73; t[0x70] = 38;
+    const KeySet k = keySet(t, {0x09, 0x24, 0x70, 0x90, 0, 300});
+    CHECK(k.has(57) && k.has(73) && k.has(38));      // TAB（= START）・HOME・F1
+    CHECK(!k.has(65) && !k.has(20) && !k.has(0));    // Backspace（= SELECT）・U・A は渡す
+    CHECK(!k.has(0x72) && !k.has(-1) && !k.has(200));
+    const KeySet none = keySet(t, {});
+    for (int i = 0; i < 128; ++i) CHECK(!none.has(i));
+}
+
+TEST(tools_menu) {
+    namespace fs = std::filesystem;
+    const fs::path dir = fs::temp_directory_path() / "p4im_test_tools";
+    std::error_code ec;
+    fs::remove_all(dir, ec);
+    ToolGame g;
+    Controller c = makeController(g, nullptr);
+    c.setRecordDir(dir);
+    double t = 0;
+    auto run = [&](int n) { for (int i = 0; i < n; ++i) { c.tick(g.m, t, 1920, 1080, &g.m); t += 1.0 / 60; } };
+    run(5);
+    // SELECT: キャラ → ダミー → 道具 → キャラ（この試験ではキャラの画面は開けないので飛ばす）
+    c.switchMenu(g.m); CHECK(c.menuOpen());
+    c.switchMenu(g.m); CHECK(c.toolsOpen() && !c.menuOpen());
+    c.switchMenu(g.m); CHECK(!c.toolsOpen() && c.menuOpen());
+    c.switchMenu(g.m); CHECK(c.toolsOpen());
+    c.onToolKey(MenuKey::Backspace, g.m, &g.m); CHECK(!c.anyMenuOpen());
+    c.switchMenu(g.m); CHECK(c.toolsOpen());          // 最後に使ったもの
+    auto go = [&](const char* label, const char* value = "") {
+        const int to = rowOf(c.toolsWindow(), label, value);
+        CHECK(to >= 0);
+        for (int i = 0; i < 40; ++i) {
+            const auto w = c.toolsWindow();
+            int at = 0, n = 0;
+            for (auto& r : w.rows) if (r.kind == UiRow::Kind::Field || r.kind == UiRow::Kind::Button) { if (r.selected) at = n; ++n; }
+            if (at == to) return;
+            c.onToolKey(MenuKey::Down, g.m, &g.m);
+        }
+        CHECK(false);
+    };
+    auto slot = [&](int n) { return ToolGame::REC + static_cast<uint64_t>(n - 1) * 0x12D4; };
+    auto putSlot = [&](int n, InputFrames f) {
+        g.m.set<int32_t>(slot(n) + 16, static_cast<int32_t>(f.size()));
+        for (size_t i = 0; i < f.size(); ++i) g.m.set<uint16_t>(slot(n) + 20 + 2 * i, f[i]);
+    };
+    // メモリー 2 → ファイル → メモリー 3、左右の入れ替え
+    putSlot(2, {6, 6, 6 | 0x40, 5});
+    go("メモリー"); c.onToolKey(MenuKey::Right, g.m, &g.m); run(1);
+    go("保存", "ファイルに残す"); c.onToolKey(MenuKey::Enter, g.m, &g.m);
+    CHECK(c.lastMessage() == "保存しました");
+    go("メモリー"); c.onToolKey(MenuKey::Right, g.m, &g.m); run(1);
+    go("読み込み", "メモリー 3 に入れる"); c.onToolKey(MenuKey::Enter, g.m, &g.m); run(1);
+    CHECK(g.m.get<int32_t>(slot(3) + 16) == 4 && g.m.get<uint16_t>(slot(3) + 24) == (6 | 0x40));
+    go("左右"); c.onToolKey(MenuKey::Enter, g.m, &g.m);
+    CHECK(g.m.get<uint16_t>(slot(3) + 24) == (4 | 0x40) && g.m.get<uint16_t>(slot(2) + 24) == (6 | 0x40));
+    // 編集: 最初の区間を 1F 延ばして戻る。SELECT なら変えずに戻る
+    go("編集"); c.onToolKey(MenuKey::Enter, g.m, &g.m);
+    CHECK(c.toolsWindow().title == "録画の編集");
+    c.onToolKey(MenuKey::Right, g.m, &g.m); c.switchMenu(g.m);
+    CHECK(c.toolsOpen() && g.m.get<int32_t>(slot(3) + 16) == 4);
+    c.onToolKey(MenuKey::Enter, g.m, &g.m); c.onToolKey(MenuKey::Right, g.m, &g.m); c.onToolKey(MenuKey::Backspace, g.m, &g.m);
+    CHECK(c.toolsOpen() && g.m.get<int32_t>(slot(3) + 16) == 5);
+    // 操作する側の切り替え: パッドの番号と「自分が動かす側」を一緒に変える。もう一度で戻る
+    go("操作する側"); c.onToolKey(MenuKey::Enter, g.m, &g.m); run(1);
+    CHECK(g.m.get<int32_t>(ToolGame::INFO + 0xC64) == 1 && g.m.get<int32_t>(ToolGame::INFO + 0xC68) == 0);
+    CHECK(g.m.get<int32_t>(ToolGame::INFO + 0x4A4) == 1);
+    go("操作する側", "2P"); c.onToolKey(MenuKey::Enter, g.m, &g.m); run(1);
+    CHECK(g.m.get<int32_t>(ToolGame::INFO + 0xC64) == 0 && g.m.get<int32_t>(ToolGame::INFO + 0xC68) == 1);
+    CHECK(g.m.get<int32_t>(ToolGame::INFO + 0x4A4) == 0);
+    // ボタンの割り当て: 決定のボタンが離れてから、同時に押したものを登録する。← で消す
+    c.takeToolIni();
+    go("ボタン"); c.onToolKey(MenuKey::Enter, g.m, &g.m);
+    CHECK(c.toolsWindow().title == "ボタンの割り当て");
+    c.onPad(0x1000, g.m, &g.m);
+    c.onToolKey(MenuKey::Enter, g.m, &g.m);
+    CHECK(c.capturing());
+    for (uint32_t b : {0x1000u, 0u, 0x2000000u, 0x2001000u, 0x1000u, 0u}) c.onPad(b, g.m, &g.m);
+    CHECK(!c.capturing());
+    auto ini = c.takeToolIni();
+    CHECK(ini.size() == 1 && ini[0].section == "keys" && ini[0].key == "pad_save_state" && ini[0].value == "0x2001000");
+    CHECK(c.toolsWindow().rows[1].value == "SELECT + A");
+    c.onToolKey(MenuKey::Left, g.m, &g.m);
+    CHECK(c.takeToolIni().at(0).value == "0" && c.toolsWindow().rows[1].value == "なし");
+    c.onToolKey(MenuKey::Backspace, g.m, &g.m);
+    // 再起動: 2 回押したときだけ。ほかのキーを押すと取り消し
+    const auto last = [&] { return c.toolsWindow().rows.back(); };
+    go("ゲームを再起動"); c.onToolKey(MenuKey::Enter, g.m, &g.m);
+    CHECK(last().label != "ゲームを再起動" && !c.consumeRestart());
+    c.onToolKey(MenuKey::Up, g.m, &g.m);
+    CHECK(last().label == "ゲームを再起動");
+    go("ゲームを再起動"); c.onToolKey(MenuKey::Enter, g.m, &g.m); c.onToolKey(MenuKey::Enter, g.m, &g.m);
+    CHECK(c.consumeRestart() && !c.consumeRestart() && !c.toolsOpen());
+    // 対戦が始まったら閉じる。オンラインで開いても、出るのは mod 自身の設定だけ
+    c.onToolAction(Action::ToggleTools, g.m, &g.m); CHECK(c.toolsOpen());
+    g.m.set<int32_t>(FakeGame::MAIN + 0x1000, 9);
+    run(3);
+    CHECK(!c.toolsOpen());
+    c.onToolAction(Action::ToggleTools, g.m, &g.m); CHECK(c.toolsOpen());
+    const auto net = c.toolsWindow();
+    for (const char* no : {"一時停止", "コマ送り", "番号", "メモリー", "判定", "フレーム", "操作する側", "体力ゲージ"}) CHECK(rowOf(net, no) < 0);
+    CHECK(rowOf(net, "言語 / Language") >= 0 && rowOf(net, "ボタン") >= 0);
+    fs::remove_all(dir, ec);
+}
+
+TEST(tools_open_anywhere) {
+    ColorGame g;
+    Controller c = makeController(g, nullptr);
+    c.setBgmUsable(true);
+    c.setPaletteSource([](int ch, int col, bool persona, PaletteColors& p) {
+        for (int i = 0; i < 256; ++i) p[static_cast<size_t>(i)] = ColorGame::orig(i);
+        return ch == 0 && col == 3 && !persona;
+    });
+    double t = 0;
+    auto run = [&](int n) { for (int i = 0; i < n; ++i) { c.tick(g.m, t, 1920, 1080, &g.m); t += 1.0 / 60; } };
+    auto mode = [&](int v) { g.m.set<int32_t>(FakeGame::MAIN + 0x1000, v); };
+    auto row = [&](const char* label) { for (auto& r : c.toolsWindow().rows) if (r.label == label) return r; return UiRow{}; };
+    auto press = [&](const char* label, MenuKey k) { goRow(c, g.m, label); c.onToolKey(k, g.m, &g.m); };
+    // メニュー: 曲の一覧はキャラ選択を開くまで無い
+    mode(0);
+    g.m.set<int32_t>(ColorGame::SEL + 0x740, 0);
+    run(130);
+    CHECK(c.perm().category == ModeCategory::Menu && c.perm().sound && !c.perm().cosmetic && !c.perm().overlay && !c.perm().trainingWrites);
+    c.onToolAction(Action::ToggleTools, g.m, &g.m);
+    CHECK(c.toolsOpen() && !row("曲").enabled);
+    c.onToolKey(MenuKey::Backspace, g.m, &g.m);
+    g.m.set<int32_t>(ColorGame::SEL + 0x740, 3);
+    run(130);
+    auto ini = c.takeToolIni();
+    CHECK(ini.size() == 1 && ini[0].key == "bgm_owned" && ini[0].value == "5, 7, 9");
+    CHECK(Settings::fromIni(Ini::parse("[tools]\nbgm_owned = 5, 7, x, 9\n"), nullptr).tools.bgmOwned == (std::vector<int>{5, 7, 9}));
+    const int before = g.m.writes;
+    c.onToolAction(Action::ToggleTools, g.m, &g.m);
+    CHECK(row("曲").enabled);
+    press("曲", MenuKey::Enter);
+    CHECK(c.takeBgm().value_or(-1) == 7);
+    // カラー: キャラと番号を選んで直す。メニューでは何も書かない
+    press("カラー", MenuKey::Enter);
+    CHECK(row("対象").value == "キャラを選ぶ" && c.toolsWindow().preview.chara == 0 && !c.toolsWindow().atRight);
+    goRow(c, g.m, "カラー");
+    for (int i = 0; i < 3; ++i) c.onToolKey(MenuKey::Right, g.m, &g.m);
+    press("部分", MenuKey::Right);
+    CHECK(!row("部分").swatches.empty() && c.toolsWindow().preview.color == 3);
+    press("部分", MenuKey::Left);
+    press("色合い", MenuKey::K9);
+    CHECK(c.colorsChanged() && c.saveColors("[colors]\n").find("0.3.body = all:30:0:0") != std::string::npos);
+    press("対象", MenuKey::Right);
+    CHECK(row("対象").value == "キャラを選ぶ");
+    press("キャラ", MenuKey::Right); goRow(c, g.m, "カラー"); c.onToolKey(MenuKey::Left, g.m, &g.m);  // 陽介の 3 番（元の色は分からないまま）
+    CHECK(!row("部分").enabled && row("色合い").enabled);
+    press("色合い", MenuKey::K9);
+    run(60);
+    CHECK(g.m.writes == before && c.toolsOpen());
+    // 場面が変わったら閉じる。オフラインの対戦なら、1P（陽介の 3 番）に付く
+    mode(3); run(60);
+    CHECK(!c.toolsOpen() && c.perm().cosmetic && !c.perm().trainingWrites);
+    const auto body = [&] { return g.m.get<uint32_t>(ColorGame::pal(0, 0) + 0x48 + 4); };
+    CHECK(body() == tuneColor(ColorGame::orig(1), {30, 0, 0}));
+    c.onToolAction(Action::ToggleTools, g.m, &g.m); press("カラー", MenuKey::Enter);
+    CHECK(row("対象").value == "1P キャラ" && c.toolsWindow().atRight);
+    c.onToolKey(MenuKey::Backspace, g.m, &g.m); c.onToolKey(MenuKey::Backspace, g.m, &g.m);
+    // オンライン: 「付けない」なら何も書かない。付けるなら、同期する範囲の外にある色だけ
+    g.ini += "\n[color]\nonline = false\n";
+    const std::string mine = c.saveColors("[colors]\n");
+    g.reload(0, 0);
+    mode(9);
+    auto online = [&](bool on) {
+        std::string ini = g.ini;
+        if (on) ini.replace(ini.rfind("online = false"), 14, "online = true");
+        FakeGame f;
+        f.ini = ini;
+        Controller d = makeController(f, nullptr);
+        d.loadColors(mine);
+        const int w = g.m.writes;
+        for (int i = 0; i < 60; ++i) { d.tick(g.m, t, 1920, 1080, &g.m); t += 1.0 / 60; }
+        CHECK(!d.perm().sound && !d.perm().cosmetic && d.perm().cosmeticOnline && !d.perm().overlay && !d.perm().trainingWrites);
+        return g.m.writes - w;
+    };
+    CHECK(online(false) == 0 && body() == ColorGame::orig(1));
+    const uint64_t list = FakeGame::MAIN + 0x20000 + 0x600;
+    const auto ptr = g.m.get<uint64_t>(list);
+    g.m.set<uint64_t>(list, ColorGame::pal(0, 0) - 0x10);     // 色の表が、同期する範囲に入っている
+    CHECK(online(true) == 0 && body() == ColorGame::orig(1));
+    g.m.set<uint64_t>(list, 1);                               // 範囲の一覧が読めない
+    CHECK(online(true) == 0);
+    g.m.set<uint64_t>(list, ptr);
+    CHECK(online(true) > 0 && body() == tuneColor(ColorGame::orig(1), {30, 0, 0}));
+}
+
+// 2 人をつなぐ偽の通信
+struct FakeNet {
+    struct End : ShareTransport {
+        FakeNet* net = nullptr;
+        uint64_t id = 0;
+        std::vector<std::pair<uint64_t, std::string>> box;
+        int sent = 0;
+        size_t biggest = 0;
+        uint64_t selfId() override { return id; }
+        bool send(uint64_t to, const std::string& b) override {
+            ++sent;
+            biggest = std::max(biggest, b.size());
+            for (auto& e : net->end) if (e.id == to) e.box.push_back({id, b});
+            return true;
+        }
+        bool receive(uint64_t* from, std::string* b) override {
+            if (box.empty()) return false;
+            *from = box.front().first; *b = box.front().second;
+            box.erase(box.begin());
+            return true;
+        }
+    } end[2];
+    FakeNet() { for (int i = 0; i < 2; ++i) { end[i].net = this; end[i].id = 0x0110000100000010ull + static_cast<uint64_t>(i); } }
+};
+
+TEST(share_protocol) {
+    FakeNet n;
+    Share a, b;
+    ShareLook la, lb;
+    la.chara = 1; la.color = 2; la.pal[0].emplace().fill(0xFF112233); la.pal[7].emplace().fill(0xFF445566);
+    lb.chara = 5; lb.color = 3;
+    double t = 0;
+    auto run = [&](int k, bool withB = true) { for (int i = 0; i < k; ++i, t += 1.0 / 60) { a.tick(t, n.end[0], n.end[1].id, &la, 7); if (withB) b.tick(t, n.end[1], n.end[0].id, &lb, -1); } };
+    // 相手が入れていなければ、名乗る 1 通だけ
+    run(600, false);
+    CHECK(n.end[0].sent == 1 && !a.connected());
+    run(120);
+    CHECK(a.connected() && b.connected() && b.peerLook() && *b.peerLook() == la && a.peerLook() && *a.peerLook() == lb);
+    CHECK(b.peerBgm() == 7 && a.peerBgm() == -1 && n.end[0].biggest < 1100);
+    // 変えていなければ、もう送らない。変えたら送り直す
+    const int s0 = n.end[0].sent;
+    run(600); CHECK(n.end[0].sent == s0);
+    la.pal[0]->fill(0xFF000001); run(300);
+    CHECK(*b.peerLook() == la);
+    // こわれたもの・知らない人からのものは捨てる
+    const ShareLook keep = *b.peerLook();
+    auto raw = [&](int type, std::string body, uint64_t from) {
+        std::string m("P4IM\x01", 5);
+        m += static_cast<char>(type); m += static_cast<char>(body.size() & 255); m += static_cast<char>(body.size() >> 8);
+        n.end[1].box.push_back({from, m + body});
+    };
+    const uint64_t A = n.end[0].id;
+    n.end[1].box.push_back({A, ""}); n.end[1].box.push_back({A, "P4IM"}); n.end[1].box.push_back({A, std::string(2000, 'x')});
+    raw(3, std::string("\x01\x00\x63\x02\x00\x00", 6), A);                    // 居ないキャラ
+    raw(3, std::string("\x01\x00\x01\x02\xff\xff", 6), A);                    // 無い表
+    raw(4, std::string("\x01\x00\x09\x00", 4) + std::string(1024, 'z'), A);     // 範囲の外の番号
+    raw(4, std::string("\x01\x00\x00\x00", 4) + std::string(100, 'z'), A);      // 短い
+    raw(3, std::string("\x01\x00\x01\x02\x00\x00", 6), 0x0110000100000099ull);  // 別の人
+    raw(5, std::string("\x05\x00", 2), 0x0110000100000099ull);
+    raw(99, "", A);
+    run(60);
+    CHECK(*b.peerLook() == keep && b.peerBgm() == 7);
+    // 途中から始め直した相手にも、また届く
+    b.reset(); run(300);
+    CHECK(b.connected() && b.peerLook() && *b.peerLook() == la);
+}
+
+TEST(bgm_pack_bytes) {
+    // XACT 本体が受け付けて鳴らすことを確かめた形（1 バイトも違わないこと）
+    std::vector<uint8_t> v(kBgmPackExtra + 4000, 0xCC);
+    for (size_t i = 0; i < 4000; ++i) v[kBgmPcmAt + i] = static_cast<uint8_t>(i * 7);
+    const size_t n = finishBgmPack(v.data(), "p4u2im_music_0", 4000, 44100, 2);
+    uint64_t h = 0xcbf29ce484222325ull;
+    for (size_t i = 0; i < n; ++i) h = (h ^ v[i]) * 0x100000001b3ull;
+    CHECK(n == 4608 && h == 0x9261c946e1f8cc57ull);
+    CHECK(!finishBgmPack(v.data(), "", 4000, 44100, 2) && !finishBgmPack(v.data(), std::string(25, 'a'), 4000, 44100, 2));
+    CHECK(!finishBgmPack(v.data(), "a", 0, 44100, 2) && !finishBgmPack(v.data(), "a", 4001, 44100, 2) && !finishBgmPack(v.data(), "a", 4000, 44100, 6));
+    // 音量: 大きすぎる曲は下げ、小さい曲は割れる手前まで上げる
+    CHECK(std::abs(bgmGain(0.44, 1) - 0.5) < 1e-9 && std::abs(bgmGain(0.11, 0.33) - 2) < 1e-9 && std::abs(bgmGain(0.05, 0.99) - 1) < 1e-9 && bgmGain(0, 0) == 1);
+}
+
+TEST(music_files_and_tools) {
+    namespace fs = std::filesystem;
+    const fs::path dir = fs::temp_directory_path() / "p4im_music_test";
+    fs::remove_all(dir);
+    fs::create_directories(dir / "sub");
+    auto put = [&](const char* n) { std::ofstream(dir / fs::u8path(n)) << "x"; };
+    for (auto n : {"b #1; 50%.mp3", "曲.M4A", "sub/a.wav", "memo.txt", "c.ogg"}) put(n);
+    MusicFiles f;
+    CHECK((f.refresh(), f.ids().empty()));
+    f.setDir(dir);
+    f.refresh();
+    CHECK(f.ids().size() == 3);
+    const int b = f.find("b #1; 50%.mp3"), a = f.find("sub/a.wav");
+    CHECK(isMusicFile(b) && f.title(b) == "b #1; 50%" && f.title(a) == "a" && f.title(f.find("曲.M4A")) == "曲" && f.find("memo.txt") < 0);
+    // 足しても消しても、同じ曲は同じ番号
+    put("0.flac");
+    fs::remove(dir / "sub" / "a.wav");
+    f.refresh();
+    CHECK(f.ids().size() == 3 && f.find("b #1; 50%.mp3") == b && !f.has(a) && f.title(a).empty() && f.path(a).empty());
+    CHECK(unescapeName(escapeName("b #1; 50%=\"曲.mp3")) == "b #1; 50%=\"曲.mp3" && escapeName("a#;.mp3") == "a%23%3B.mp3" && unescapeName("100%") == "100%");
+    const Ini ini = Ini::parse(Ini::setValue("[online]\n", "online", "bgm_file", escapeName("b #1; 50%.mp3")));
+    CHECK(OnlineConfig::fromIni(ini, nullptr).bgmFile == "b #1; 50%.mp3" && OnlineConfig::fromIni(ini, nullptr).bgm == -1);
+
+    // ツールで選べる。ゲームの曲の後ろに並ぶ
+    ColorGame g;
+    Controller c = makeController(g, nullptr);
+    c.setBgmUsable(true);
+    c.music().setDir(dir);
+    double t = 0;
+    auto run = [&](int k) { for (int i = 0; i < k; ++i, t += 1.0 / 60) { g.m.set<int32_t>(FakeGame::P1 + 8, static_cast<int32_t>(t * 60)); c.tick(g.m, t, 1920, 1080, &g.m); } };
+    auto shown = [&](const char* label) { for (auto& r : c.toolsWindow().rows) if (r.label == std::string(label)) return r.value; return std::string(); };
+    run(200);
+    c.onToolAction(Action::ToggleTools, g.m, &g.m);
+    CHECK(shown("曲を追加") == "フォルダを開く");
+    goRow(c, g.m, "曲を追加");
+    c.onToolKey(MenuKey::Enter, g.m, &g.m);
+    CHECK(c.consumeMusicFolder() && !c.consumeMusicFolder());
+    goRow(c, g.m, "曲");
+    for (int i = 0; i < 10 && shown("曲") != "曲"; ++i) c.onToolKey(MenuKey::Right, g.m, &g.m);
+    CHECK(shown("曲") == "曲");
+    c.onToolKey(MenuKey::Enter, g.m, &g.m);
+    auto id = c.takeBgm();
+    CHECK(id && isMusicFile(*id) && c.music().title(*id) == "曲");
+    c.onToolAction(Action::ToggleTools, g.m, &g.m);
+    run(200);
+    CHECK(!c.takeBgm());
+    // キャラを変えて読み直したら、もう一度鳴らす。ゲームの曲を選び直していたら鳴らさない
+    auto reload = [&] {
+        const auto p = g.m.get<uint64_t>(FakeGame::MAIN + 0x2000);
+        g.m.set<uint64_t>(FakeGame::MAIN + 0x2000, 0);
+        run(30);
+        g.m.set<uint64_t>(FakeGame::MAIN + 0x2000, p);
+        run(100);
+        return c.takeBgm();
+    };
+    CHECK(reload() == id);
+    CHECK(!c.takeBgm());
+    g.m.set<int32_t>(ToolGame::INFO + 0x4AC, 5);
+    CHECK(!reload() && !reload());
+    fs::remove_all(dir);
+}
+
+TEST(share_in_online_match) {
+    ColorGame g[2];
+    FakeNet n;
+    constexpr uint64_t R = FakeGame::ROOM, Q = FakeGame::MATCH, S0 = 0x220000000ull, S1 = 0x220001000ull;
+    std::unique_ptr<Controller> c[2];
+    double t = 0;
+    int64_t frame = 0;
+    for (int p = 0; p < 2; ++p) {
+        auto& m = g[p].m;
+        for (uint64_t s : {S0, S1}) for (int i = 0; i < 0x80; ++i) m.set<uint8_t>(s + i, 0);
+        m.set<uint32_t>(S0 + 0x38, 2); m.set<uint32_t>(S1 + 0x38, 3);
+        m.set<uint64_t>(S0 + 8, n.end[0].id); m.set<uint64_t>(S1 + 8, n.end[1].id);
+        m.set<uint64_t>(R + 0x189B0, S0); m.set<uint64_t>(R + 0x189B8, S1); m.set<uint64_t>(R + 0x18978, p ? S1 : S0);
+        m.set<int32_t>(ToolGame::INFO + 0x47C, 1);  // 2 人とも花村の同じカラー（同じ番号でも、側ごとに別の色になる）
+        m.set<int32_t>(Q + 0x240, 1); m.set<int32_t>(Q + 0x2D4, 1);
+        m.set<int32_t>(FakeGame::MAIN + 0x1000, 8);
+        std::string own = "[tools]\n";
+        g[p].ini.insert(g[p].ini.find(own) + own.size(), p ? "bgm_owned = 5, 7\n" : "bgm_owned = 5, 7, 9\n");
+        own = "[online]\n";
+        g[p].ini.insert(g[p].ini.find(own) + own.size(), p ? "bgm = 7\n" : "");
+        c[p] = std::make_unique<Controller>(makeController(g[p], nullptr));
+        c[p]->setShareTransport(&n.end[p]);
+        c[p]->setBgmUsable(true);
+        c[p]->loadColors(p ? "[colors]\n1.2.body = all:-60:0:0\n" : "[colors]\n1.2.body = all:30:0:0\n1.2.persona = all:90:0:0\n");
+    }
+    std::vector<int> songs[2];
+    auto run = [&](int k) {
+        for (int i = 0; i < k; ++i, t += 1.0 / 60) {
+            ++frame;
+            for (int p = 0; p < 2; ++p) {
+                g[p].m.set<int64_t>(FakeGame::P1 + 8, frame);
+                c[p]->tick(g[p].m, t, 1920, 1080, &g[p].m);
+                if (auto id = c[p]->takeBgm()) songs[p].push_back(*id);
+            }
+        }
+    };
+    auto body = [&](int p, int side, int sub = 0) { return g[p].m.get<uint32_t>(ColorGame::pal(side, sub) + 0x48 + 4); };
+    const uint32_t a = tuneColor(ColorGame::orig(1), {30, 0, 0}), b = tuneColor(ColorGame::orig(1), {-60, 0, 0}), pe = tuneColor(ColorGame::orig(1), {90, 0, 0});
+    run(400);
+    CHECK(c[0]->share().connected() && c[1]->share().connected());
+    for (int p = 0; p < 2; ++p) CHECK(body(p, 0) == a && body(p, 1) == b && body(p, 0, 1) == pe && body(p, 1, 1) == ColorGame::orig(1));
+    // 届いた色で、キャラやエフェクトを透明にはできない。エフェクトの色も届く
+    {
+        FakeNet n2;
+        FakeGame f;
+        f.ini = g[0].ini;
+        const uint64_t fx = ColorGame::pal(1, 3);  // 2P のエフェクトの表（1 枚）
+        g[0].m.set<uint64_t>(ColorGame::ITEMS + 0x1000 + 8 * (2 * 8 + 3), fx);
+        g[0].m.set<int32_t>(fx + 0x1048, 256); g[0].m.set<int32_t>(fx + 0x104C, 32);
+        g[0].reload(1, 3);
+        Controller d = makeController(f, nullptr);
+        d.setShareTransport(&n2.end[0]);
+        Share other;
+        ShareLook l;
+        l.chara = 1; l.color = 2;
+        l.pal[0].emplace().fill(0x00123456);
+        l.pal[3].emplace().fill(0x00654321);
+        for (int i = 0; i < 300; ++i, t += 1.0 / 60) { d.tick(g[0].m, t, 1920, 1080, &g[0].m); other.tick(t, n2.end[1], n2.end[0].id, &l, -1); }
+        CHECK(body(0, 1) == ((ColorGame::orig(1) & 0xFF000000) | 0x123456));
+        CHECK(g[0].m.get<uint32_t>(ColorGame::pal(1, 3) + 0x48) == ColorGame::orig(0));  // 0 番は元のまま
+        CHECK(g[0].m.get<uint32_t>(ColorGame::pal(1, 3) + 0x48 + 4) == ((ColorGame::orig(1) & 0xFF000000) | 0x654321));
+        for (int i = 0; i < 300; ++i, t += 1.0 / 60) { l.pal[0].reset(); l.pal[3].reset(); d.tick(g[0].m, t, 1920, 1080, &g[0].m); other.tick(t, n2.end[1], n2.end[0].id, &l, -1); }
+        CHECK(body(0, 1) == b);  // この mod が最初に見た色（前の Controller が付けた色）に戻る
+        run(60);
+    }
+    CHECK(songs[0] == std::vector<int>{7} && songs[1] == std::vector<int>{7});  // 片方が選んだ曲が、両方で 1 回鳴る
+    // 両方が選んだら 1P の曲。相手が持っていない曲は、相手のほうでは鳴らない
+    auto pick = [&](int p, const char* title) {
+        c[p]->onToolAction(Action::ToggleTools, g[p].m, &g[p].m);
+        goRow(*c[p], g[p].m, "対戦中の曲");
+        for (int i = 0; i < 5; ++i) {
+            for (auto& r : c[p]->toolsWindow().rows) if (r.label == std::string("対戦中の曲") && r.value == title) i = 9;
+            if (i < 9) c[p]->onToolKey(MenuKey::Right, g[p].m, &g[p].m);
+        }
+        c[p]->onToolAction(Action::ToggleTools, g[p].m, &g[p].m);
+    };
+    pick(0, bgmName(5).c_str()); run(120);
+    CHECK(songs[0].back() == 5 && songs[1].back() == 5);
+    pick(0, bgmName(9).c_str()); run(120);
+    CHECK(songs[0].back() == 9 && songs[1].back() == 7);
+    // 札の番号が自分のものと違えば、何も送らない。「しない」でも送らない
+    for (int off = 0; off < 2; ++off) {
+        FakeNet n2;
+        std::string ini = g[0].ini;
+        if (off) ini.insert(ini.find("[online]\n") + 9, "share = off\n");
+        else n2.end[0].id += 0x100;
+        FakeGame f;
+        f.ini = ini;
+        Controller d = makeController(f, nullptr);
+        d.setShareTransport(&n2.end[0]);
+        for (int i = 0; i < 200; ++i, t += 1.0 / 60) d.tick(g[0].m, t, 1920, 1080, &g[0].m);
+        CHECK(n2.end[0].sent == 0 && (!off || d.online().link().other == 0));
+    }
+}
+
+// ---------------------------------------------------------------- 言語
+
+// かな・漢字があるか（・や記号は数えない）
+static bool hasJa(const std::string& s, bool kanji = true) {
+    for (size_t i = 0; i + 2 < s.size(); ++i) {
+        const unsigned a = static_cast<uint8_t>(s[i]), b = static_cast<uint8_t>(s[i + 1]), c = static_cast<uint8_t>(s[i + 2]);
+        if (a < 0xE3 || a > 0xE9) continue;
+        const unsigned u = (a & 15) << 12 | (b & 63) << 6 | (c & 63);
+        if ((u >= 0x3041 && u <= 0x3096) || (u >= 0x30A1 && u <= 0x30FA) || (kanji && u >= 0x3400 && u <= 0x9FFF)) return true;
+    }
+    return false;
+}
+
+struct LangScope {  // 終わったら日本語に戻す
+    explicit LangScope(Lang l) { setLang(l); }
+    ~LangScope() { setLang(Lang::Ja); }
+};
+
+TEST(i18n_basics) {
+    CHECK(lang() == Lang::Ja && std::string(tr("保存")) == "保存" && trf("{1}-{0}", 1, "x") == "x-1");
+    CHECK(langFromCode("pt") == Lang::Pt && !langFromCode("auto") && !langFromCode("xx"));
+    CHECK(langFromLocale("zh-TW") == Lang::Zh && langFromLocale("pt-BR") == Lang::Pt && langFromLocale("fr-FR") == Lang::En && langFromLocale("ja-JP") == Lang::Ja && langFromLocale("") == Lang::En);
+    LangScope s(Lang::Es);
+    CHECK(std::string(tr("保存")) == "Guardar" && std::string(tr("訳の無い文")) == "訳の無い文");
+    CHECK(std::string(tr("シャドウ")) == "Sombra" && std::string(trc("曲", "シャドウ")) == "Shadow");  // 曲名は公式の英題
+    for (Lang l : {Lang::En, Lang::Zh, Lang::Ko, Lang::Pt, Lang::Es, Lang::Ja}) {  // 皆月 翔 と ミナヅキ ショウ は、どの言語でも別の書き方
+        setLang(l);
+        std::set<std::string> names;
+        for (int i = 0; i < kCharaCount; ++i) names.insert(charaName(i));
+        CHECK(names.size() == static_cast<size_t>(kCharaCount));
+    }
+}
+
+// ソースの中の日本語は全部 tr などを通っていて、訳がそろっていること
+TEST(i18n_everything_translated) {
+    namespace fs = std::filesystem;
+    std::map<std::string, const TrRow*> table;
+    for (size_t i = 0; i < kTrCount; ++i) {
+        const TrRow& r = kTrTable[i];
+        CHECK(table.emplace(r.text[0], &r).second);  // 同じキーが 2 つない
+        auto marks = [](const std::string& s) { std::multiset<char> m; for (size_t k = 0; k + 2 < s.size(); ++k) if (s[k] == '{' && s[k + 2] == '}') m.insert(s[k + 1]); return m; };
+        for (int l = 1; l < kLangs; ++l) {
+            const std::string t = r.text[l] ? r.text[l] : "";
+            const bool list = t.find("ja 日本語, en English") != std::string::npos;  // 言語の名前の一覧
+            const bool ok = !t.empty() && marks(t) == marks(r.text[0]) && (list || !hasJa(t, l != static_cast<int>(Lang::Zh)));
+            if (!ok) std::printf("  訳がおかしい: %s [%d] %s\n", r.text[0], l, t.c_str());
+            CHECK(ok);
+        }
+    }
+    std::set<std::string> used;
+    int files = 0;
+    for (auto& f : fs::recursive_directory_iterator(fs::path(P4IM_SOURCE_DIR) / "src")) {
+        const std::string name = f.path().filename().u8string(), ext = f.path().extension().u8string();
+        if ((ext != ".cpp" && ext != ".hpp") || name.rfind("i18n", 0) == 0) continue;
+        ++files;
+        std::ifstream in(f.path(), std::ios::binary);
+        std::stringstream ss;
+        ss << in.rdbuf();
+        const std::string s = ss.str();
+        for (size_t i = 0; i < s.size(); ++i) {
+            if (s.compare(i, 2, "//") == 0) { i = s.find('\n', i); if (i == std::string::npos) break; continue; }
+            if (s.compare(i, 7, "R\"INI(\n") == 0) { i = s.find(")INI\"", i) + 4; continue; }
+            if (s[i] == '\'') { i += s[i + 1] == '\\' ? 3 : 2; continue; }
+            if (s[i] != '"') continue;
+            const size_t open = i;
+            std::string text;
+            for (++i; i < s.size() && s[i] != '"'; ++i) {
+                if (s[i] != '\\') { text += s[i]; continue; }
+                ++i;
+                text += s[i] == 'n' ? '\n' : s[i] == 'r' ? '\r' : s[i];
+            }
+            auto before = [&](const std::string& w) { return open >= w.size() && s.compare(open - w.size(), w.size(), w) == 0; };
+            if (before("trc(")) continue;                                       // 場面の名前
+            const bool wrapped = before("tr(") || before("trf(") || before("N_(");
+            if (wrapped) used.insert(text);
+            const bool ok = wrapped ? table.count(text) || !hasJa(text) : !hasJa(text);
+            if (!ok) std::printf("  %s: %s %s\n", name.c_str(), wrapped ? "訳が無い" : "tr を通っていない", text.c_str());
+            CHECK(ok);
+        }
+    }
+    CHECK(files > 40);
+    for (auto& [k, r] : table) {
+        const bool ok = used.count(k) || k.find('@') != std::string::npos || k.rfind("溜", 0) == 0;
+        if (!ok) std::printf("  使われていない訳: %s\n", k.c_str());
+        CHECK(ok);
+    }
+}
+
+// 画面を言語ごとに組み立てて、日本語が残らないこと
+TEST(i18n_screens) {
+    for (Lang l : {Lang::En, Lang::Ko, Lang::Pt, Lang::Es, Lang::Zh}) {
+        LangScope s(l);
+        ColorGame g;
+        Controller c = makeController(g, nullptr);
+        for (int i = 0; i < 30; ++i) c.tick(g.m, i / 60.0, 1920, 1080, &g.m);
+        int rows = 0;
+        auto check = [&](const UiWindow& w) {
+            for (auto& t : uiText(w)) {
+                ++rows;
+                if (t.find("日本語") != std::string::npos) continue;
+                const bool ok = !hasJa(t, l != Lang::Zh);
+                if (!ok) std::printf("  %s: %s\n", langCode(l), t.c_str());
+                CHECK(ok);
+            }
+        };
+        check(c.panelWindow());
+        c.onToolAction(Action::ToggleTools, g.m, &g.m); check(c.toolsWindow());
+        for (int page = 0; page < 40; ++page) {  // 全部の行で決定してみる（最後の行は再起動なので押さない）
+            const auto w = c.toolsWindow();
+            check(w);
+            c.onToolKey(MenuKey::Down, g.m, &g.m);
+        }
+        goRow(c, g.m, tr("カラー")); c.onToolKey(MenuKey::Enter, g.m, &g.m);
+        for (int i = 0; i < 3; ++i) c.tick(g.m, 1 + i / 60.0, 1920, 1080, &g.m);
+        check(c.toolsWindow());
+        c.onToolKey(MenuKey::Backspace, g.m, &g.m); c.onToolKey(MenuKey::Backspace, g.m, &g.m);
+        c.toggleCharMenu(g.m); check(c.scene().menuWindow());
+        c.toggleCharMenu(g.m);
+        c.switchMenu(g.m); c.switchMenu(g.m); check(c.menuWindow());
+        CHECK(rows > 60);
+    }
+}
+
+TEST(i18n_switch_in_tools) {
+    ColorGame g;
+    Controller c = makeController(g, nullptr);
+    for (int i = 0; i < 20; ++i) c.tick(g.m, i / 60.0, 1920, 1080, &g.m);
+    LangScope s(Lang::Ja);
+    c.onToolAction(Action::ToggleTools, g.m, &g.m);
+    goRow(c, g.m, "言語 / Language");
+    c.takeToolIni();
+    c.onToolKey(MenuKey::Right, g.m, &g.m);
+    CHECK(lang() == Lang::En && c.toolsWindow().title == "Tools");
+    auto ini = c.takeToolIni();
+    CHECK(ini.size() == 1 && ini[0].section == "general" && ini[0].key == "language" && ini[0].value == "en");
+    c.onToolKey(MenuKey::Left, g.m, &g.m); c.onToolKey(MenuKey::Left, g.m, &g.m);
+    CHECK(lang() == Lang::Es);
+}
+
+// 戦績のファイルは、どの言語で書いたものでも読める
+TEST(i18n_csv_any_language) {
+    MatchRecord m;
+    m.time = "2026-12-26 12:34:56";
+    m.result = MatchRecord::Result::Win;
+    m.me = 22; m.opp = 16;                          // 鳴上 悠（シャドウ）対 皆月 翔
+    m.rank0 = {22, 2, 0}; m.rank1 = {23, 0, 0};
+    m.color0 = {3, 51, 80}; m.color1 = {3, 52, 81};
+    m.psr0 = 500; m.psr1 = 508; m.oppRank = 25; m.oppColor = 7; m.oppPsr = 480;
+    for (int w = 0; w < kLangs; ++w) {
+        LangScope s(static_cast<Lang>(w));
+        const auto line = matchCsvLine(m);
+        CHECK(splitList(line).size() == splitList(matchCsvHeader()).size());
+        for (int r = 0; r < kLangs; ++r) {
+            setLang(static_cast<Lang>(r));
+            CHECK(!parseMatchCsv(matchCsvHeader()));
+            auto back = parseMatchCsv(line);
+            const bool ok = back && back->me == 22 && back->opp == 16 && back->rank0.rank == 22 && back->rank1.rank == 23 && back->oppRank == 25 && back->oppColor == 7 && back->result == m.result;
+            if (!ok) std::printf("  %d → %d: %s\n", w, r, line.c_str());
+            CHECK(ok);
+        }
+    }
+}
+
+// ---------------------------------------------------------------- 配布用の設定
+
+TEST(default_settings) {
+    const Ini def = defaultIni();
+    std::vector<std::string> warn;
+    const auto layout = GameLayout::fromIni(def, &warn);
+    const auto s = Settings::fromIni(def, &warn);
+    for (auto& w : warn) std::printf("  warn: %s\n", w.c_str());
+    CHECK(warn.empty());
+    CHECK(s.dummy.configured() && s.tools.enabled && s.replay.configured() && s.color.configured() && s.scene.configured() && s.online.configured() && layout.camera.configured() && layout.combo.configured());
+    CHECK(s.gate.overlayAllowed.size() == 3);
+    for (Lang l : {Lang::Ja, Lang::En, Lang::Zh, Lang::Ko, Lang::Pt, Lang::Es}) {  // ひな形は、どの言語でも初めの値と同じ中身
+        LangScope scope(l);
+        const std::string text = iniTemplate();
+        const Ini own = Ini::parse(text);
+        CHECK(text.find("$main") == std::string::npos);
+        for (const char* k : {"panel", "hitboxes", "net", "tools", "pad_step"}) CHECK(own.has("keys", k) && own.get("keys", k) == def.get("keys", k));
+        for (auto [a, b] : {std::pair{"general", "ui_accent"}, {"general", "chain_d3d9"}, {"hitbox", "show_push"}, {"colors", "hit_edge"}, {"dummy", "player"}, {"online", "log"}, {"mode", "overlay_allowed"}, {"general", "language"}})
+            CHECK((own.has(a, b) || std::string(b) == "chain_d3d9") && own.get(a, b) == def.get(a, b));
+        Ini all = def;
+        all.overlay(own);
+        std::vector<std::string> w2;
+        Settings::fromIni(all, &w2); GameLayout::fromIni(all, &w2);
+        CHECK(w2.empty());
+    }
+    // 重ね方: 書いてある値だけが変わり、空の値は初めの値のまま
+    Ini all = def;
+    all.overlay(Ini::parse("[keys]\npanel = F12\nnet =\n[dummy]\nplayer = 1\n"));
+    CHECK(all.get("keys", "panel") == "F12" && all.get("keys", "net") == "F4" && all.get("dummy", "player") == "1" && all.get("mode", "address") == def.get("mode", "address"));
+    // 設定を何も書いていなくても、知らないモードでは判定を出さない・書き込まない
+    Controller c(s, layout);
+    FakeMemory m;
+    for (int i = 0; i < 100; ++i) c.tick(m, i / 60.0, 1920, 1080, &m);
+    CHECK(!c.perm().overlay && !c.perm().trainingWrites && !c.perm().replayWrites && c.rects().empty());
+}
+
+TEST(preview_make_rejects_garbage) {
+    CHECK(!makePreview("", "") && !makePreview("FPAC", "FPAC") && !makePreview(std::string(0x1000, '\0'), std::string(0x1000, 'x')));
+    std::string b("FPAC");
+    auto u = [&](uint32_t v) { b.append(reinterpret_cast<const char*>(&v), 4); };
+    u(0x40); u(0x50); u(1); u(0); u(16); u(0); u(0);
+    b += std::string("CHSLDotbc.pac\0\0\0", 16); u(0); u(0xFFFFFFF0); u(0xFFFFFFF0); u(0);
+    CHECK(!makePreview(b, b));
+}
+
+// 絵を作る: test_core --preview <chsldotv.pac> <charselectm_jpn.pac> <出力>
+static int buildPreview(char** a) {
+    std::string in[2];
+    for (int i = 0; i < 2; ++i) {
+        std::ifstream f(a[i], std::ios::binary);
+        std::ostringstream ss;
+        ss << f.rdbuf();
+        in[i] = ss.str();
+        in[i].resize(0x1400000);  // ゲームの読み込みと同じ、余りが 0 の置き場
+    }
+    const auto r = makePreview(in[0], in[1]);
+    if (!r) { std::puts("作れません"); return 1; }
+    std::ofstream(a[2], std::ios::binary) << *r;
+    std::printf("%zu バイト\n", r->size());
+    return 0;
+}
+
+// 設定ファイルの確認だけをする: test_core --ini <p4u2im.ini>（警告と、使える機能の一覧を出す）
+static int checkIni(const char* path) {
+    std::ifstream f(path, std::ios::binary);
+    if (!f) { std::puts("開けません"); return 2; }
+    std::stringstream ss;
+    ss << f.rdbuf();
+    Ini ini = defaultIni();
+    ini.overlay(Ini::parse(ss.str()));
+    std::vector<std::string> w;
+    const Settings s = Settings::fromIni(ini, &w);
+    const GameLayout l = GameLayout::fromIni(ini, &w);
+    for (auto& x : w) std::printf("警告: %s\n", x.c_str());
+    std::printf("警告 %d 件 / ダミー %d 押し合い %d コンボ %d カメラ %d 入力 %d リプレイ %d カラー %d 場面 %d ツール %d 停止 %d 状態 %d パッド %d 側 %d HUD %d 曲 %d 無敵 %d/%d/%d オンライン %d/%d/%d\n",
+                static_cast<int>(w.size()), s.dummy.configured(), l.push.configured(), l.combo.configured(), l.camera.configured(), s.input.configured(),
+                s.replay.configured(), s.color.configured(), s.scene.configured(), s.tools.enabled, s.tools.pauseFlag.valid, s.tools.stateManager.valid,
+                s.tools.padSlots.valid, s.tools.ownerSide.valid, s.tools.hudFlag.valid, s.tools.bgmLive,
+                static_cast<int>(l.players.invuln.size()), static_cast<int>(l.players.invulnThrow.size()), static_cast<int>(l.players.invulnPoint.size()),
+                s.online.configured(), s.online.ping.valid, s.online.pending.valid);
+    return w.empty() ? 0 : 1;
+}
+
+// 前の形の設定（全部の項目を書いたもの）を、変えた項目だけの新しい形に直す: test_core --convert <前の p4u2im.ini> <新しい p4u2im.ini>
+static int convertIni(const char* from, const char* to) {
+    std::ifstream f(from, std::ios::binary);
+    std::stringstream ss;
+    ss << f.rdbuf();
+    const Ini def = defaultIni(), old = Ini::parse(ss.str());
+    std::string text = iniTemplate();
+    for (auto& [s, kv] : old.sections())
+        for (auto& [k, v] : kv) {
+            if (v.empty() && !def.get(s, k).empty()) std::printf("空だった項目（初めの値になる）: [%s] %s = %s\n", s.c_str(), k.c_str(), def.get(s, k).c_str());
+            if (v.empty() || v == def.get(s, k)) continue;
+            std::printf("[%s] %s = %s（初めの値: %s）\n", s.c_str(), k.c_str(), v.c_str(), def.get(s, k).c_str());
+            text = Ini::setValue(text, s, k, v);
+        }
+    Ini a = def, b = def;
+    a.overlay(old);
+    b.overlay(Ini::parse(text));
+    if (a.sections() != b.sections()) { std::puts("中身が変わってしまうので、書きません"); return 1; }
+    std::ofstream(to, std::ios::binary) << text;
+    std::puts("実際に効く値は同じです");
+    return 0;
+}
+
+int main(int argc, char** argv) {
+    if (argc == 4 && std::string(argv[1]) == "--convert") return convertIni(argv[2], argv[3]);
+    if (argc == 3 && std::string(argv[1]) == "--ini") return checkIni(argv[2]);
+    if (argc == 5 && std::string(argv[1]) == "--preview") return buildPreview(argv + 2);
+    for (auto& [name, fn] : registry()) {
+        int before = g_fail;
+        fn();
+        std::printf("%s %s\n", g_fail == before ? "ok  " : "FAIL", name.c_str());
+    }
+    std::printf("\n%d checks passed, %d failed\n", g_pass, g_fail);
+    return g_fail == 0 ? 0 : 1;
+}

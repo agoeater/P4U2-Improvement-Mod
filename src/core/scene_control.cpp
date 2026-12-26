@@ -1,0 +1,476 @@
+#include "scene_control.hpp"
+#include "i18n.hpp"
+
+#include <algorithm>
+#include <map>
+
+namespace p4im {
+
+namespace {
+// 試合の情報の中の位置
+constexpr uint64_t kSysFlags = 0x8C, kMode = 0x90, kExit = 0xBD0;
+constexpr uint64_t kPick = 0x454, kPickStride = 0x28;  // 1P・2P のキャラの欄
+constexpr uint64_t kPChara = 0, kPColor = 0xC, kPPersona = 0x10, kPFlags = 0x14, kPGlasses = 0x18;
+constexpr uint64_t kStage = 0x4A8, kBgm = 0x4AC;
+// キャラ選択画面の一覧の中の位置
+constexpr uint64_t kSelColors = 0x1EC, kSelStageCount = 0x4C8, kSelStages = 0x3EC, kSelBgmCount = 0x740, kSelBgms = 0x4CC;
+constexpr int kStageIds = 0x37, kBgmIds = 157, kRows = 13, kRowStage = 10, kRowBgm = 11, kRowGo = 12;
+constexpr int32_t kFlagShadow = 4, kFlagSpecial = 0x18;  // 0x18 はキャラ 16 だけに付く
+constexpr int32_t kExitReload = 5;                       // 対戦カードから試合を読み直す
+constexpr int kModeOnline = 4, kModeTraining = 9;
+// 対戦カードの管理データ・読み込みタスク
+constexpr uint64_t kVsCount = 0x8, kVsFlags = 0x190, kLoadState = 0x79AC, kLoadFlags = 0x79B4;
+constexpr int32_t kLoadFirstHalf = 3;
+// 入力: 親 +0x60 からパッド 4 つ → +0x38 → +0x18 が押されているボタン（下位 4 ビットは方向）
+constexpr uint64_t kPads = 0x60, kPadDevice = 0x38, kPadHeld = 0x18;
+constexpr uint32_t kPadButtons = 0xFFFFFF00;
+constexpr int32_t kVsEnd = 0x1000, kVsLeaving = 0x1013;
+
+struct Chara { const char* name; bool shadow; };
+constexpr Chara kChara[kCharaCount] = {
+    {N_("鳴上 悠"), true}, {N_("花村 陽介"), true}, {N_("里中 千枝"), true}, {N_("天城 雪子"), true}, {N_("巽 完二"), true},
+    {N_("クマ"), true}, {N_("白鐘 直斗"), true}, {N_("桐条 美鶴"), true}, {N_("真田 明彦"), true}, {N_("アイギス"), true},
+    {N_("エリザベス"), false}, {N_("ラビリス"), true}, {N_("シャドウラビリス"), false}, {N_("岳羽 ゆかり"), true},
+    {N_("伊織 順平"), true}, {N_("ミナヅキ ショウ"), false}, {N_("皆月 翔"), false}, {N_("久慈川 りせ"), true},
+    {N_("天田 乾＆コロマル"), true}, {N_("足立 透"), false}, {N_("マーガレット"), false}, {N_("マリー"), false},
+};
+
+const std::map<int, const char*> kStageName = {
+    {12, N_("河川敷")}, {13, N_("タルタロス")}, {14, N_("商店街")}, {15, N_("フードコート")}, {16, N_("鳥居（ASTRO）")}, {17, N_("校門 3")}, {18, N_("廊下 2")},
+    {20, N_("テレビの世界の入口")}, {21, N_("通り")}, {22, N_("音楽室")}, {23, N_("廊下")}, {24, N_("教室")}, {25, N_("体育館")}, {26, N_("校門")}, {27, N_("校門（夜）")},
+    {28, N_("ボス 1")}, {30, N_("ボス 2")}, {31, N_("通り 2")}, {32, N_("ボス 3-A")}, {33, N_("ボス 3-B")}, {34, N_("体育館 B")},
+};
+// 曲の正式名称。ゲーム自身の日本語の一覧（CHSL_BGM_<曲ファイル名>）から機械的に作った
+const std::map<int, const char*> kBgmName = {
+    {0, "The Ultimate"}, {1, "Best Friends -Instrument-"}, {13, "Break Out Of... - short.ver -"},
+    {14, "Break Out Of... - Instrumental -"}, {23, N_("ジュネスのテーマ")}, {32, "Reach Out To The Truth - in Mayonaka Arena -"},
+    {33, "The Junes Hero"}, {34, "Like The Dragon"}, {35, "Princess Amagi-ya"}, {36, "A Pure-Hearted Beast"},
+    {37, "Kuma Kuma Circus!"}, {38, "Seeker Of Truth"}, {39, "Missions For The Brilliant Executor"},
+    {40, "The Wandering Wolf"}, {41, "Heartful Cry - in Mayonaka Arena -"}, {42, "Spirited Girl"},
+    {43, "Shadows Of The Labyrinth"}, {44, "I’ll Face Myself -Battle-"}, {45, "The Ultimate - Stage Edit -"},
+    {46, "Reach Out To The Truth"}, {47, "Mass Destruction"}, {48, N_("全ての人の魂の戦い")}, {49, N_("霧 -a knockout edit-")},
+    {50, "The Almighty"}, {52, "Pink Sniper"}, {53, "Mr. Easy-Going Man"}, {54, "Blood Red Moon"}, {55, "The Joker"},
+    {56, "Reach Out To The Truth -First Battle-"}, {57, "ZONE TIME"}, {58, "Backside Of The TV"}, {59, "Castle"},
+    {60, "Sauna"}, {61, N_("狂気の境界線")}, {62, "Secret Base"}, {63, N_("シャドウ")}, {64, "Crisis"}, {65, "Master of Shadow"},
+    {66, "Calamity"}, {67, "Deep Breath Deep Breath"}, {68, N_("雪の女王")}, {69, N_("時間城")}, {70, "Long Way"},
+    {71, N_("マヨナカ横断ミラクルクイズ")}, {72, "Want To Be Close"}, {73, N_("避けられぬ戦い")}, {74, "Adventured act:"},
+    {75, "Changing Seasons"}, {76, "Basement"}, {77, "Master of Tartarus"}, {78, "Danger Zone"}, {79, "muscle blues"},
+    {80, N_("霧")}, {81, "Burn My Dread -Last Battle-"}, {82, "Mass Destruction -P3fes version-"}, {83, "Game"},
+    {84, N_("真・ミツオ転生")}, {85, "Best Friends"}, {86, "Youthful spirit"}, {87, "Twinkle☆Star"}, {88, "A Fool or Clown？"},
+    {89, N_("キミにXOXO♡")}, {90, N_("全ての人の魂の戦い - USH ver. -")}, {91, "Burned to Inferno"}, {92, "Period"}, {93, N_("戦いのあと")},
+    {94, "Heartful Cry"}, {102, "Never More"}, {103, N_("暗闇より出でしもの")}, {104, "Theater"}, {105, "Burn My Dread"},
+    {106, N_("キミの記憶")}, {107, N_("深層心理")}, {108, N_("ペルソナ発動")}, {109, N_("時価ネットたなか")}, {110, "P3 fes"}, {111, "Brand New Days"},
+    {112, N_("闇")}, {113, N_("ペルソナ")}, {114, "Soul Phrase -long ver.-"}, {115, "Wiping All Out"}, {116, "Sun"},
+    {117, "Pursuing My True Self"}, {118, "Heaven"}, {119, N_("ケロリンMAGIC!")},
+    {120, "Reach Out To The Truth -Inst version-"}, {121, N_("人の夫")}, {122, "Never More"}, {123, "Time To Make History"},
+    {124, "It’s SHOW TIME!"}, {125, "A New World Fool"}, {126, "Shadow World"}, {127, N_("海へ行こーぜ")}, {128, "True Story"},
+    {129, "The Ultimate -Naked mix-"}, {130, "The Junes Hero -Electro mix-"}, {131, "Like The Dragon -Girl Pop mix-"},
+    {132, "Princess Amagi-ya -Traditional Taste mix-"}, {133, "The Wandering Wolf -Straight mix-"},
+    {134, "Missions For The Brilliant Executioner -2K mix-"}, {135, "MAZE OF LIFE"},
+    {136, "Light the Fire Up in the Night KAGEJIKAN"}, {137, "Light the Fire Up in the Night MAYONAKA"},
+    {138, N_("【未定】P4D1")}, {139, N_("【未定】P4D2")}, {140, N_("【未定】P4D3")}, {141, "sky's the limit"}, {142, "Beauty of Destiny"},
+    {143, "key plus words"}, {144, N_("恋する名探偵")}, {145, "Next Chance to Move On"}, {146, "Dazzling Smile"},
+    {147, N_("【未定】P4GA3")}, {148, N_("【未定】P4GA4")}, {149, "More Than One Heart"},
+    {150, "Burn My Dread -Spring of Birth ver.-"}, {151, "Fate is In Our Hands"},
+    {152, "Deep Breath Deep Breath -Lotus Juice Remix -"}, {153, N_("【未定】P3劇場版5")}, {154, N_("【未定】P3劇場版6")},
+    {155, N_("【未定】P3劇場版7")}, {156, N_("【未定】P3劇場版8")},
+};
+// だれの曲か・どこで流れるか（曲名の下に出す）。ここにない曲には出さない
+const std::map<int, const char*> kBgmNote = {
+    {0, N_("P4U オープニング")}, {1, N_("P4U タイトル")}, {13, N_("P4U2 タイトル")}, {14, N_("P4U2 タイトル")}, {23, N_("ロビー")},
+    {32, N_("鳴上 悠")}, {33, N_("花村 陽介")}, {34, N_("里中 千枝")}, {35, N_("天城 雪子")}, {36, N_("巽 完二")}, {37, N_("クマ")}, {38, N_("白鐘 直斗")},
+    {39, N_("桐条 美鶴")}, {40, N_("真田 明彦")}, {41, N_("アイギス")}, {42, N_("ラビリス")}, {43, N_("シャドウラビリス")}, {44, N_("シャドウ戦")},
+    {45, N_("ラビリス（シャドウタイプ）")}, {46, N_("P4 同キャラ")}, {47, N_("P3 同キャラ")}, {48, N_("エリザベス")}, {49, N_("一撃必殺技")},
+    {50, N_("ストーリーボス")}, {52, N_("岳羽 ゆかり")}, {53, N_("伊織 順平")}, {54, N_("ミナヅキ ショウ")}, {55, N_("皆月 翔")},
+    {56, N_("シャドウ鳴上")}, {57, N_("シャドウ陽介")}, {58, N_("シャドウ千枝")}, {59, N_("シャドウ雪子")}, {60, N_("シャドウ完二")},
+    {61, N_("シャドウクマ")}, {62, N_("シャドウ直斗")}, {63, N_("シャドウ美鶴")}, {64, N_("シャドウ明彦")}, {65, N_("シャドウアイギス")},
+    {66, N_("シャドウゆかり")}, {67, N_("シャドウ順平")}, {79, N_("完二 vs シャドウ完二")}, {80, N_("P4 同キャラ（P4U2）")},
+    {81, N_("P3 同キャラ vs シャドウ")}, {82, N_("P3 同キャラ（P4U2）")}, {83, N_("ゴールデンアリーナ 中ボス")}, {84, N_("ゴールデンアリーナ ボス")},
+    {85, N_("P4U 家庭用オープニング")}, {86, N_("天田 乾＆コロマル")}, {87, N_("久慈川 りせ")}, {88, N_("足立 透")}, {89, N_("マリー")},
+    {90, N_("マーガレット")}, {91, N_("ラスボス")}, {92, N_("ゴールデンアリーナ ステータス")}, {93, N_("ゴールデンアリーナ ステータス")},
+    {103, N_("シャドウ天田＆コロマル")}, {104, N_("シャドウりせ")}, {128, N_("久慈川 りせ")},
+};
+int step(const std::vector<int>& list, int cur, int dir) {
+    if (list.empty()) return cur;
+    auto it = std::find(list.begin(), list.end(), cur);
+    const int n = static_cast<int>(list.size());
+    int i = it == list.end() ? 0 : static_cast<int>(it - list.begin()) + dir;
+    return list[static_cast<size_t>(((i % n) + n) % n)];
+}
+std::string position(const std::vector<int>& list, int cur) {
+    auto it = std::find(list.begin(), list.end(), cur);
+    if (it == list.end()) return "";
+    return std::to_string(it - list.begin() + 1) + " / " + std::to_string(list.size());
+}
+}  // namespace
+
+bool charaHasPersona(int id) { return id != 16; }
+std::string stageName(int id) {
+    auto it = kStageName.find(id);
+    return it != kStageName.end() ? tr(it->second) : trf("ステージ {0}", id);
+}
+std::string bgmName(int id) {
+    auto it = kBgmName.find(id);
+    if (it != kBgmName.end()) return trc("曲", it->second);
+    return "BGM " + std::to_string(id);
+}
+std::string bgmNote(int id) {
+    auto it = kBgmNote.find(id);
+    return it != kBgmNote.end() ? tr(it->second) : "";
+}
+
+const char* charaName(int id) { return id >= 0 && id < kCharaCount ? tr(kChara[id].name) : "?"; }
+const char* charaNameJa(int id) { return id >= 0 && id < kCharaCount ? kChara[id].name : "?"; }
+bool charaHasShadow(int id) { return id >= 0 && id < kCharaCount && kChara[id].shadow; }
+
+SceneConfig SceneConfig::fromIni(const Ini& ini) {
+    SceneConfig c;
+    c.info = AddrExpr::parse(ini.get("scene", "info"));
+    c.net = AddrExpr::parse(ini.get("scene", "net"));
+    c.vsCtr = AddrExpr::parse(ini.get("scene", "vs_ctr"));
+    c.tasks = AddrExpr::parse(ini.get("scene", "tasks"));
+    c.loadTaskVtable = ini.getInt("scene", "load_task_vtable", 0);
+    c.skip = ini.getBool("scene", "vs_skip", false);
+    c.skipAuto = ini.getBool("scene", "vs_skip_auto", false);
+    for (auto m : ini.getIntList("scene", "vs_skip_modes")) if (m != kModeOnline) c.skipModes.push_back(m);
+    for (auto m : ini.getIntList("scene", "vs_skip_auto_modes")) c.autoModes.push_back(m);
+    c.charChange = ini.getBool("scene", "char_change", false);
+    c.colorMax = static_cast<int>(std::clamp<int64_t>(ini.getInt("scene", "char_color_max", 28), 1, 32));
+    c.select = AddrExpr::parse(ini.get("scene", "select"));
+    for (int i = 0; i < kBgmIds; ++i)
+        if (auto n = ini.get("bgm_names", std::to_string(i)); !n.empty()) c.bgmNames[i] = n;
+    for (int i = 0; i < kStageIds; ++i)
+        if (auto n = ini.get("stage_names", std::to_string(i)); !n.empty()) c.stageNames[i] = n;
+    return c;
+}
+
+std::optional<int32_t> SceneControl::readInfo(const IMemory& m, uint64_t off) const {
+    auto a = resolve(c_.info, m);
+    return a ? readAs<int32_t>(m, *a + off) : std::nullopt;
+}
+
+bool SceneControl::offline(const IMemory& m) const {
+    auto a = resolve(c_.net, m);
+    auto v = a ? readAs<int32_t>(m, *a + 0x2D4) : std::nullopt;
+    return v && *v == 0;
+}
+
+bool SceneControl::loadReady(const IMemory& m) const {
+    auto a = resolve(c_.tasks, m);
+    auto mgr = a ? readAs<uint64_t>(m, *a) : std::nullopt;
+    auto list = mgr ? readAs<uint64_t>(m, *mgr + 8) : std::nullopt;
+    auto node = list ? readAs<uint64_t>(m, *list + 0x18) : std::nullopt;
+    const uint64_t vt = m.moduleBase("$main") + static_cast<uint64_t>(c_.loadTaskVtable);
+    for (int i = 0; i < 256 && node && *node; ++i) {
+        auto v = readAs<uint64_t>(m, *node);
+        if (!v) break;
+        if (*v == vt) {
+            const auto st = readAs<int32_t>(m, *node + kLoadState), fl = readAs<int32_t>(m, *node + kLoadFlags);
+            return st && fl && (*st == 3 || (*st == 2 && (*fl & kLoadFirstHalf) == kLoadFirstHalf));
+        }
+        node = readAs<uint64_t>(m, *node + 8);
+    }
+    return false;
+}
+
+void SceneControl::tick(const IMemory& mem, IMemoryWriter* w, bool pressed) {
+    if (!c_.configured() || !w) return;
+    tickFixType(mem, *w);
+    if (gameButtonPressed(mem)) pressed = true;
+    tickSkip(mem, *w, pressed);
+}
+
+uint32_t gameBitsToPad(uint32_t g) {
+    static constexpr uint32_t map[][2] = {
+        {0x1, 0x1}, {0x2, 0x8}, {0x4, 0x2}, {0x8, 0x4},
+        {0x1000, 0x1000}, {0x2000, 0x2000}, {0x4000, 0x0100}, {0x8000, 0x0200}, {0x2000000, 0x0020}};
+    uint32_t r = 0;
+    for (auto& m : map) if (g & m[0]) r |= m[1];
+    return r;
+}
+
+bool SceneControl::gameButtonPressed(const IMemory& m) {
+    auto a = resolve(c_.tasks, m);
+    auto mgr = a ? readAs<uint64_t>(m, *a) : std::nullopt;
+    bool pressed = false;
+    for (int i = 0; i < 4; ++i) {
+        auto pad = mgr && *mgr ? readAs<uint64_t>(m, *mgr + kPads + static_cast<uint64_t>(i) * 8) : std::nullopt;
+        auto dev = pad && *pad ? readAs<uint64_t>(m, *pad + kPadDevice) : std::nullopt;
+        auto held = dev && *dev ? readAs<uint32_t>(m, *dev + kPadHeld) : std::nullopt;
+        if (!held) { padHeld_[i] = ~0u; continue; }
+        const uint32_t b = *held & kPadButtons;
+        if (b & ~padHeld_[i]) pressed = true;
+        padHeld_[i] = b;
+    }
+    return pressed;
+}
+
+void SceneControl::tickSkip(const IMemory& m, IMemoryWriter& w, bool pressed) {
+    auto a = resolve(c_.vsCtr, m);
+    auto count = a ? readAs<int32_t>(m, *a + kVsCount) : std::nullopt;
+    if (!count) return;
+    const bool moved = lastCount_ && *count != *lastCount_;
+    lastCount_ = count;
+    if (moved) {
+        if (idle_ > 30) latched_ = false;  // 新しい対戦カード
+        idle_ = 0;
+    } else if (idle_ < 1000) {
+        ++idle_;
+    }
+    if (idle_ > 30) { latched_ = false; return; }
+    if (pressed) latched_ = true;
+    if (!moved) return;
+
+    const auto mode = readInfo(m, kMode);
+    if (!mode || *mode == kModeOnline || !offline(m)) return;
+    const bool modeOk = std::find(c_.skipModes.begin(), c_.skipModes.end(), *mode) != c_.skipModes.end();
+    const bool autoOk = c_.skipAuto || std::find(c_.autoModes.begin(), c_.autoModes.end(), *mode) != c_.autoModes.end();
+    const bool want = (force_ && *mode == kModeTraining) || (c_.skip && modeOk && (latched_ || autoOk));
+    if (!want) return;
+    const auto sys = readInfo(m, kSysFlags);
+    if (!sys || (*sys & 0x10000)) return;    // ゲーム自身もこの間は飛ばさない
+    if (!loadReady(m)) return;               // 読み込みが終わるまで待つ
+    auto flags = readAs<int32_t>(m, *a + kVsFlags);
+    if (!flags || (*flags & kVsLeaving)) return;
+    int32_t v = *flags | kVsEnd;
+    if (w.write(*a + kVsFlags, &v, 4)) {
+        ++skipped_;
+        latched_ = force_ = false;
+        fixTicks_ = 0;
+    }
+}
+
+// 読み直しの処理は 1P を「シャドウがあるならシャドウ」に変えてしまうので、選んだタイプに戻す
+void SceneControl::tickFixType(const IMemory& m, IMemoryWriter& w) {
+    if (fixTicks_ <= 0) return;
+    --fixTicks_;
+    auto a = resolve(c_.info, m);
+    const auto mode = readInfo(m, kMode), exit = readInfo(m, kExit);
+    if (!a || !mode || *mode != kModeTraining || !offline(m)) { fixTicks_ = 0; force_ = false; return; }
+    if (fixTicks_ == 0) force_ = false;
+    if (!exit || *exit != 0) return;  // まだ要求が処理されていない
+    const uint64_t at = *a + kPick + kPFlags;
+    auto f = readAs<int32_t>(m, at);
+    if (!f) return;
+    int32_t want = pick_[0].shadow ? (*f | kFlagShadow) : (*f & ~kFlagShadow);
+    if (want != *f) w.write(at, &want, 4);
+}
+
+std::vector<int> SceneControl::readList(const IMemory& m, uint64_t count, uint64_t items, int maxCount, int current) const {
+    std::vector<int> out;
+    auto a = resolve(c_.select, m);
+    auto n = a ? readAs<int32_t>(m, *a + count) : std::nullopt;
+    if (n && *n > 0 && *n <= maxCount) {
+        for (int i = 0; i < *n; ++i) {
+            auto v = readAs<int32_t>(m, *a + items + static_cast<uint64_t>(i) * 4);
+            if (!v) { out.clear(); break; }
+            if (*v == 0x1000 || *v == 0x2000) continue;  // ランダム・おまかせ
+            if (*v < 0 || *v >= maxCount) { out.clear(); break; }  // 一覧ではないものを読んでいる
+            out.push_back(*v);
+        }
+    }
+    if (std::find(out.begin(), out.end(), current) == out.end()) out.insert(out.begin(), current);
+    return out;
+}
+
+int SceneControl::currentBgm(const IMemory& m) const { return readInfo(m, kBgm).value_or(-1); }
+
+std::vector<int> SceneControl::bgmList(const IMemory& m) const {
+    const int cur = currentBgm(m);
+    return cur < 0 ? std::vector<int>{} : readList(m, kSelBgmCount, kSelBgms, kBgmIds, cur);
+}
+
+std::vector<int> SceneControl::ownedBgm(const IMemory& m) const {
+    auto a = resolve(c_.select, m);
+    auto n = a ? readAs<int32_t>(m, *a + kSelBgmCount) : std::nullopt;
+    if (!n || *n < 2) return {};
+    auto v = readList(m, kSelBgmCount, kSelBgms, kBgmIds, -1);
+    v.erase(std::remove(v.begin(), v.end(), -1), v.end());
+    return v;
+}
+
+std::string SceneControl::bgmTitle(int id) const {
+    auto it = c_.bgmNames.find(id);
+    return it != c_.bgmNames.end() ? it->second : bgmName(id);
+}
+
+bool SceneControl::setBgm(const IMemory& m, IMemoryWriter& w, int id) const {
+    auto a = resolve(c_.info, m);
+    const int32_t v = id;
+    return a && w.write(*a + kBgm, &v, 4);
+}
+
+bool SceneControl::openMenu(const IMemory& m, const Permissions& perm) {
+    msg_.clear();
+    if (!c_.configured() || !c_.charChange) { msg_ = tr("キャラ変更は無効です（[scene] char_change）"); return false; }
+    if (!perm.trainingWrites || perm.category != ModeCategory::Training || !offline(m)) {
+        msg_ = tr("キャラ変更はオフラインのトレーニングでだけ使えます");
+        return false;
+    }
+    if (kept_) { kept_ = false; open_ = true; return true; }
+    for (int p = 0; p < 2; ++p) {
+        auto ch = readInfo(m, kPick + p * kPickStride + kPChara);
+        auto co = readInfo(m, kPick + p * kPickStride + kPColor);
+        auto fl = readInfo(m, kPick + p * kPickStride + kPFlags);
+        if (!ch || !co || !fl) { msg_ = tr("キャラの情報が読めません"); return false; }
+        pick_[p].chara = *ch >= 0 && *ch < kCharaCount ? *ch : 0;
+        pick_[p].shadow = (*fl & kFlagShadow) != 0;
+        auto pe = readInfo(m, kPick + p * kPickStride + kPPersona);
+        auto gl = readInfo(m, kPick + p * kPickStride + kPGlasses);
+        if (!pe || !gl) { msg_ = tr("キャラの情報が読めません"); return false; }
+        pick_[p].color = std::max(0, *co);
+        pick_[p].persona = std::max(0, *pe);
+        pick_[p].glasses = std::max(-1, *gl);
+    }
+    auto st = readInfo(m, kStage), bg = readInfo(m, kBgm);
+    if (!st || !bg) { msg_ = tr("ステージと曲の情報が読めません"); return false; }
+    stage_ = *st;
+    bgm_ = *bg;
+    stages_ = readList(m, kSelStageCount, kSelStages, kStageIds, stage_);
+    bgms_ = readList(m, kSelBgmCount, kSelBgms, kBgmIds, bgm_);
+    auto sel = resolve(c_.select, m);
+    auto n = sel ? readAs<int32_t>(m, *sel + kSelColors) : std::nullopt;
+    colors_ = n && *n >= 1 && *n <= 32 ? *n : c_.colorMax;
+    open_ = true;
+    row_ = side_ = 0;
+    return true;
+}
+
+bool SceneControl::onKey(MenuKey k) {
+    if (!open_) return false;
+    int dir = 0;
+    switch (k) {
+        case MenuKey::K8: case MenuKey::Up: row_ = (row_ + kRows - 1) % kRows; if (row_ < 10) side_ = row_ / 5; return false;
+        case MenuKey::K2: case MenuKey::Down: row_ = (row_ + 1) % kRows; if (row_ < 10) side_ = row_ / 5; return false;
+        case MenuKey::K4: case MenuKey::Left: dir = -1; break;
+        case MenuKey::K6: case MenuKey::Right: dir = 1; break;
+        case MenuKey::K7: dir = -10; break;
+        case MenuKey::K9: dir = 10; break;
+        case MenuKey::K0: case MenuKey::Backspace: open_ = false; return false;
+        case MenuKey::K5: case MenuKey::Enter:
+            if (row_ == kRowGo) { open_ = false; return true; }
+            row_ = kRowGo;  // どの行でも決定で「決定」の行へ
+            return false;
+        default: return false;
+    }
+    if (row_ == kRowGo) return false;
+    if (row_ == kRowStage) { stage_ = step(stages_, stage_, dir); return false; }
+    if (row_ == kRowBgm) { bgm_ = step(bgms_, bgm_, dir); return false; }
+    CharPick& p = pick_[row_ / 5];
+    auto turn = [](int v, int d, int lo, int n) { return lo + (((v - lo + d) % n) + n) % n; };
+    switch (row_ % 5) {
+        case 0:
+            p.chara = turn(p.chara, dir, 0, kCharaCount);
+            if (!charaHasShadow(p.chara)) p.shadow = false;
+            break;
+        case 1:
+            if (charaHasShadow(p.chara)) p.shadow = !p.shadow;
+            break;
+        case 2: {
+            const bool together = p.persona == p.color;  // 同じ色にしていたら一緒に動かす
+            p.color = turn(p.color, dir, 0, colors_);
+            if (together) p.persona = p.color;
+            break;
+        }
+        case 3:
+            if (charaHasPersona(p.chara)) p.persona = turn(p.persona, dir, 0, colors_);
+            break;
+        case 4: p.glasses = turn(p.glasses, dir, -1, colors_ + 1); break;
+    }
+    return false;
+}
+
+bool SceneControl::apply(const IMemory& m, IMemoryWriter& w, const Permissions& perm) {
+    auto a = resolve(c_.info, m);
+    const auto mode = readInfo(m, kMode), exit = readInfo(m, kExit);
+    if (!a || !c_.configured() || !c_.charChange || !perm.trainingWrites || perm.category != ModeCategory::Training ||
+        !mode || *mode != kModeTraining || !offline(m) || !exit || *exit != 0) {
+        msg_ = tr("今はキャラを変えられません");
+        return false;
+    }
+    if (pick_[0].chara == pick_[1].chara && pick_[0].color == pick_[1].color)
+        pick_[1].color = (pick_[0].color + 1) % std::max(2, colors_);  // 同キャラ同色を避ける
+    for (int p = 0; p < 2; ++p) {
+        const uint64_t at = *a + kPick + p * kPickStride;
+        auto f = readAs<int32_t>(m, at + kPFlags);
+        if (!f) { msg_ = tr("キャラの情報が読めません"); return false; }
+        const int32_t ch = pick_[p].chara, co = pick_[p].color;
+        const int32_t pe = pick_[p].persona, gl = pick_[p].glasses;
+        int32_t fl = *f & ~(kFlagShadow | kFlagSpecial);
+        if (pick_[p].shadow) fl |= kFlagShadow;
+        if (ch == 16) fl |= kFlagSpecial;
+        bool ok = w.write(at + kPChara, &ch, 4) && w.write(at + kPColor, &co, 4) && w.write(at + kPFlags, &fl, 4);
+        ok = ok && w.write(at + kPPersona, &pe, 4) && w.write(at + kPGlasses, &gl, 4);
+        if (!ok) { msg_ = tr("書き込めませんでした"); return false; }
+    }
+    const int32_t st = stage_, bg = bgm_;
+    if (!w.write(*a + kStage, &st, 4) || !w.write(*a + kBgm, &bg, 4)) { msg_ = tr("書き込めませんでした"); return false; }
+    const int32_t e = kExitReload;
+    if (!w.write(*a + kExit, &e, 4)) { msg_ = tr("書き込めませんでした"); return false; }
+    force_ = true;
+    fixTicks_ = 1800;
+    msg_ = tr("キャラを変えて読み直します");
+    return true;
+}
+
+UiWindow SceneControl::menuWindow() const {
+    UiWindow w;
+    w.title = tr("キャラクター・ステージ・曲");
+    w.caption = "TRAINING";
+    int r = 0;
+    auto section = [&](const char* name) { UiRow s; s.kind = UiRow::Kind::Section; s.label = name; w.rows.push_back(s); };
+    auto field = [&](const char* label, std::string value, std::string sub = "", bool enabled = true) {
+        UiRow f;
+        f.kind = UiRow::Kind::Field;
+        f.label = label;
+        f.value = std::move(value);
+        f.sub = std::move(sub);
+        f.enabled = enabled;
+        f.selected = r++ == row_;
+        w.rows.push_back(f);
+    };
+    const std::string of = " / " + std::to_string(colors_);
+    for (int p = 0; p < 2; ++p) {
+        const CharPick& c = pick_[p];
+        const bool sh = charaHasShadow(c.chara), pe = charaHasPersona(c.chara);
+        section(p == 0 ? "1P" : "2P");
+        field(tr("キャラクター"), charaName(c.chara));
+        field(tr("タイプ"), c.shadow ? tr("シャドウ") : tr("ノーマル"), sh ? "" : tr("固定"), sh);
+        field(tr("カラー"), std::to_string(c.color + 1) + of);
+        field(tr("ペルソナのカラー"), pe ? std::to_string(c.persona + 1) + of : tr("なし"), "", pe);
+        field(tr("メガネ"), c.glasses < 0 ? tr("なし") : std::to_string(c.glasses + 1) + of);
+    }
+    auto named = [](const std::map<int, std::string>& own, int id, std::string def) {
+        auto it = own.find(id);
+        return it != own.end() ? it->second : def;
+    };
+    section(tr("ステージ・曲"));
+    field(tr("ステージ"), named(c_.stageNames, stage_, stageName(stage_)), position(stages_, stage_));
+    field(tr("曲"), named(c_.bgmNames, bgm_, bgmName(bgm_)));
+    {
+        const std::string who = bgmNote(bgm_), pos = position(bgms_, bgm_);
+        w.rows.back().note = who.empty() ? pos : who + "　·　" + pos;
+    }
+    UiRow go;
+    go.kind = UiRow::Kind::Button;
+    go.label = tr("この内容で試合を読み直す");
+    go.selected = row_ == kRowGo;
+    w.rows.push_back(go);
+    w.hints = {{"↑↓", tr("選ぶ")}, {"←→", tr("変える")}, {"A / Enter", tr("決定")}, {"B / Backspace", tr("閉じる")},
+               {tr("LB・RB / C・D / テンキー7・9"), tr("10 ずつ変える")}, {"SELECT", tr("ダミーの行動へ")}};
+    // 絵: 最後に選んでいた側のキャラと、今のステージ
+    const CharPick& c = pick_[side_];
+    auto& v = w.preview;
+    v.chara = c.chara;
+    v.color = c.color;
+    v.persona = charaHasPersona(c.chara) ? c.persona : -1;
+    v.glasses = c.glasses;
+    v.shadow = c.shadow;
+    v.stage = stage_;
+    v.tag = side_ == 0 ? "1P" : "2P";
+    v.title = charaName(c.chara);
+    v.stageTitle = named(c_.stageNames, stage_, stageName(stage_));
+    return w;
+}
+
+}  // namespace p4im

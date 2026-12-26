@@ -1,0 +1,18 @@
+; d3d9.dll の代理として出す関数（DXVK の d3d9.dll が出しているものと同じ顔ぶれに合わせています）
+LIBRARY d3d9
+EXPORTS
+    Direct3DCreate9=P4IM_Direct3DCreate9
+    Direct3DCreate9Ex=P4IM_Direct3DCreate9Ex
+    D3DPERF_BeginEvent=P4IM_D3DPERF_BeginEvent
+    D3DPERF_EndEvent=P4IM_D3DPERF_EndEvent
+    D3DPERF_GetStatus=P4IM_D3DPERF_GetStatus
+    D3DPERF_QueryRepeatFrame=P4IM_D3DPERF_QueryRepeatFrame
+    D3DPERF_SetMarker=P4IM_D3DPERF_SetMarker
+    D3DPERF_SetOptions=P4IM_D3DPERF_SetOptions
+    D3DPERF_SetRegion=P4IM_D3DPERF_SetRegion
+    DebugSetMute=P4IM_DebugSetMute
+    DebugSetLevel=P4IM_DebugSetLevel
+    Direct3DShaderValidatorCreate9=P4IM_Direct3DShaderValidatorCreate9
+    PSGPError=P4IM_PSGPError
+    PSGPSampleTexture=P4IM_PSGPSampleTexture
+    Direct3D9EnableMaximizedWindowedModeShim=P4IM_Direct3D9EnableMaximizedWindowedModeShim
