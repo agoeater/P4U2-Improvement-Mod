@@ -2560,6 +2560,36 @@ TEST(quick_training_starts_from_menu) {
     vsFrames(s, m, 6, 2);
     CHECK(m.get<int32_t>(V + 0x190) == 0x1000);
 }
+TEST(quick_training_while_connected) {  // メニューで NETWORK を開いたあと（つながって、待っているだけ）でも始められる
+    auto connected = [](FakeMemory& m) { for (int i = 0; i < 0x130; i += 4) m.set<int32_t>(N + i, 0); m.set<int32_t>(N, 1); m.set<int32_t>(N + 4, 1); };
+    for (int where = 0; where < 3; ++where) {
+        FakeMemory m;
+        if (where == 1) titleMem(m); else menuMem(m);
+        if (where == 2) { m.set<int32_t>(G + 0x90, 9); m.set<int32_t>(G + 0x94, 6); }  // トレーニングのキャラ選択
+        connected(m);
+        const Permissions p = where == 0 ? menuPerm() : where == 1 ? Permissions{} : trainingPerm();
+        SceneControl s(quickCfg("quick_last=3,1,5,6,-1, 4,0,2,2,7, 33,68,0\nstages_owned=12,33\n"));
+        CHECK(s.quickReady(m, p) && s.openMenu(m, p) && s.quick() && m.writes == 0);
+        CHECK(s.onKey(MenuKey::Enter) && s.apply(m, m, p));
+        CHECK(m.get<int32_t>(G + 0x90) == 9 && m.get<int32_t>(G + 0xBD0) == 5 && m.get<int32_t>(N) == 1 && m.get<int32_t>(N + 4) == 1);
+    }
+    auto no = [&](auto change) {
+        FakeMemory m; menuMem(m); connected(m); change(m);
+        SceneControl s(quickCfg());
+        CHECK(!s.quickReady(m, menuPerm()) && !s.openMenu(m, menuPerm()) && m.writes == 0);
+    };
+    for (int st : {2, 3, 4, 5, 6, 7, 8, 9, 12, 13, 14}) no([st](FakeMemory& m) { m.set<int32_t>(N, st); });        // 接続中・ランクマッチ・ロビー・部屋など
+    for (int st : {0, 2, 0x11, 0x15, 0x16, 0x17, 0x1B}) no([st](FakeMemory& m) { m.set<int32_t>(N + 4, st); });    // 招待を受けた・案内の途中など
+    for (int off : {8, 0x24, 0xAC, 0xBC, 0x2D4}) no([off](FakeMemory& m) { m.set<int32_t>(N + off, 1); });         // 入ったばかり・頼みごと・案内・対戦中
+    no([](FakeMemory& m) { m.set<int32_t>(N + 0xA4, 5); m.set<int32_t>(N + 0x24 + 20, 6); });                      // 列の途中の頼みごと
+    no([](FakeMemory& m) { m.set<int32_t>(N + 0xA4, 32); });
+    no([](FakeMemory& m) { for (int i = 0; i < 4; ++i) m.bytes.erase(N + 0xBC + i); });
+    FakeMemory m; menuMem(m); connected(m);                 // 開いたあとで対戦探しが始まったら、何も書かない
+    SceneControl s(quickCfg());
+    CHECK(s.openMenu(m, menuPerm()) && s.onKey(MenuKey::Enter));
+    m.set<int32_t>(N, 4);
+    CHECK(!s.apply(m, m, menuPerm()) && m.writes == 0);
+}
 TEST(quick_training_menu_rows) {
     FakeMemory m; menuMem(m);
     SceneControl s(quickCfg("quick_last=3,1,5,6,-1, 4,0,2,2,7, 33,68,0\nstages_owned=12,33\n"));
@@ -3267,6 +3297,43 @@ TEST(color_edit_in_game) {
     CHECK(base(0, 0, 1) == ColorGame::orig(1) && work(0, 0, 1) == ColorGame::orig(1));
 }
 
+TEST(cutin_colors_follow_the_body) {
+    ColorGame g;
+    g.m.set<int32_t>(ColorGame::INFO + 0x454, 1); g.m.set<int32_t>(ColorGame::INFO + 0x28 + 0x454, 18);
+    Controller c = makeController(g, nullptr);
+    double t = 0;
+    PaletteColors sheet;
+    for (size_t i = 0; i < 256; ++i) sheet[i] = ColorGame::orig(static_cast<int>(i));
+    c.setPaletteSource([&](int, int, bool, PaletteColors& p) { p = sheet; return true; });
+    CHECK(![&] { PaletteColors p = sheet; return c.recolorCutin(g.m, 0, p); }());   // オフラインと確かめる前は何もしない
+    for (int i = 0; i < 120; ++i, t += 1.0 / 60) c.tick(g.m, t, 1920, 1080, &g.m);
+    PaletteColors p = sheet;
+    CHECK(!c.recolorCutin(g.m, 0, p) && p == sheet);                                 // 何も変えていなければ、そのまま
+    c.loadColors("[colors]\n1.2.body = all:30:0:0\n18.2.persona = 1-3:0:0:-50\n");
+    const int writes = g.m.writes;
+    p = sheet;
+    p[40] = 0xFF010203;                                                              // メガネの色が重なっている所
+    CHECK(c.recolorCutin(g.m, 0, p));
+    CHECK(p[1] == tuneColor(sheet[1], {30, 0, 0}) && p[200] == tuneColor(sheet[200], {30, 0, 0}) && p[40] == 0xFF010203 && p[0] == sheet[0]);
+    p = sheet; CHECK(!c.recolorCutin(g.m, 1, p) && p == sheet);                      // 1P のペルソナ
+    p = sheet; CHECK(!c.recolorCutin(g.m, 2, p) && p == sheet);                      // 2P の体
+    p = sheet; CHECK(c.recolorCutin(g.m, 3, p) && p[2] == tuneColor(sheet[2], {0, 0, -50}) && p[4] == sheet[4]);  // 2P のペルソナ
+    for (int i : {-1, 4, 5, 100}) { p = sheet; CHECK(!c.recolorCutin(g.m, i, p) && p == sheet); }                  // コロマル（色を決めていない）と、来ないはずの番号
+    CHECK(c.cutinNote(g.m) == "1.2/2 18.2/2 1");
+    // 1P がコロマルを使うキャラなら、2P は 1 枚後ろにずれる
+    g.m.set<int32_t>(ColorGame::INFO + 0x454, 18); g.m.set<int32_t>(ColorGame::INFO + 0x28 + 0x454, 1);
+    p = sheet; CHECK(!c.recolorCutin(g.m, 0, p));
+    p = sheet; CHECK(c.recolorCutin(g.m, 1, p));
+    p = sheet; CHECK(!c.recolorCutin(g.m, 2, p));
+    p = sheet; CHECK(c.recolorCutin(g.m, 3, p) && p[1] == tuneColor(sheet[1], {30, 0, 0}));
+    // 元の色が手元に無くても付く
+    c.setPaletteSource({});
+    p = sheet; for (auto& v : p) v ^= 0x00101010;
+    const uint32_t was = p[1];
+    CHECK(c.recolorCutin(g.m, 3, p) && p[1] == tuneColor(was, {30, 0, 0}));
+    CHECK(g.m.writes == writes);                                                     // ゲームのメモリには書かない
+}
+
 static void writeBytes(const std::filesystem::path& p, const std::string& b) {
     std::filesystem::create_directories(p.parent_path());
     std::ofstream(p, std::ios::binary) << b;
@@ -3971,6 +4038,13 @@ TEST(share_in_online_match) {
     run(400);
     CHECK(c[0]->share().connected() && c[1]->share().connected());
     for (int p = 0; p < 2; ++p) CHECK(body(p, 0) == a && body(p, 1) == b && body(p, 0, 1) == pe && body(p, 1, 1) == ColorGame::orig(1));
+    // カットインも、1P は 1P の色、2P は 2P の色になる（相手の色は、届いた色）
+    for (int p = 0; p < 2; ++p) {
+        PaletteColors sheet;
+        for (size_t i = 0; i < 256; ++i) sheet[i] = ColorGame::orig(static_cast<int>(i));
+        const uint32_t want[4] = {a, pe, b, ColorGame::orig(1)};
+        for (int i = 0; i < 4; ++i) { PaletteColors s = sheet; CHECK(c[p]->recolorCutin(g[p].m, i, s) == (i != 3)); CHECK(s[1] == want[i] && s[0] == sheet[0]); }
+    }
     // 届いた色で、キャラやエフェクトを透明にはできない。エフェクトの色も届く
     {
         FakeNet n2;
@@ -4570,6 +4644,166 @@ TEST(join_notice_shows_who_came_in) {
     CHECK(cleanName("\xE2\x80\xAE" "abc\xE2\x81\xA6") == "abc" && cleanName("\xC2\x85x") == "x");
     CHECK(cleanName("番長…") == "番長…" && cleanName(std::string(30, 'a')) == std::string(20, 'a') + "…");
     CHECK(pingBars(59) == 4 && pingBars(60) == 3 && pingBars(199) == 2 && pingBars(200) == 1 && pingBars(300) == 0);
+}
+
+// ---------------------------------------------------------------- 部屋で同じ mod の人を見分ける
+struct ModRoom {
+    static constexpr uint64_t R = 0x150000000ull, Q = 0x151000000ull, kBase = 0x0110000100000020ull;
+    struct End : ShareTransport {
+        ModRoom* room = nullptr;
+        uint64_t id = 0;
+        std::vector<std::pair<uint64_t, std::string>> box;
+        std::map<uint64_t, int> sent;
+        size_t biggest = 0;
+        uint64_t selfId() override { return id; }
+        bool send(uint64_t to, const std::string& b) override {
+            ++sent[to];
+            biggest = std::max(biggest, b.size());
+            for (auto& p : room->who) if (p.net.id == to && p.mod) p.net.box.push_back({id, b});
+            return true;
+        }
+        bool receive(uint64_t* from, std::string* b) override {
+            if (box.empty()) return false;
+            *from = box.front().first; *b = box.front().second;
+            box.erase(box.begin());
+            return true;
+        }
+    };
+    struct Who { FakeMemory m; End net; RoomMods mods; bool mod = true, on = true, in = false; };
+    std::vector<Who> who;
+    AddrExpr room = AddrExpr::parse("0x150000000"), match = AddrExpr::parse("0x151000000");
+    double t = 0;
+    explicit ModRoom(int n) : who(static_cast<size_t>(n)) {
+        for (int i = 0; i < n; ++i) {
+            auto& w = who[static_cast<size_t>(i)];
+            w.net.room = this;
+            w.net.id = id(i);
+            w.mods.setNameOf([](uint64_t v) { return "P" + std::to_string(v - kBase); });
+            for (int k = 0; k < 0x700; ++k) w.m.set<uint8_t>(R + 0x18400 + k, 0);
+            w.m.set<uint32_t>(R + 0x18460, 0x0C000111);
+            w.m.set<int32_t>(Q, 7);
+        }
+    }
+    static uint64_t id(int i) { return kBase + static_cast<uint64_t>(i); }
+    void show(int at, int i, bool here) {  // at の画面の一覧で、i がいる・いない
+        auto& m = who[static_cast<size_t>(at)].m;
+        const uint64_t c = R + 0x18478 + 0xA0 * static_cast<uint64_t>(i);
+        m.set<uint16_t>(c + 2, here ? 2 : 0); m.set<uint64_t>(c + 8, id(i));
+        if (at == i) { m.set<int32_t>(R + 0x18430, here); m.set<uint64_t>(R + 0x18978, here ? c : 0); }
+    }
+    void put(int i, bool here) {
+        who[static_cast<size_t>(i)].in = here;
+        for (int k = 0; k < static_cast<int>(who.size()); ++k) { show(k, i, here); if (here && who[static_cast<size_t>(k)].in) show(i, k, true); }
+    }
+    void sec(double s) {
+        for (const double end = t + s; t < end; t += 1.0 / 60)
+            for (auto& w : who) if (w.mod) w.mods.tick(w.m, room, match, w.on, t, &w.net);
+    }
+    std::string names(int i) { std::string s; for (auto& n : who[static_cast<size_t>(i)].mods.names()) s += n; return s; }
+};
+
+TEST(room_mods_find_each_other) {
+    {
+        ModRoom x(8);                                // 8 人の部屋。1 と 4 は mod を入れていない
+        x.who[1].mod = x.who[4].mod = false;
+        for (int i = 0; i < 8; ++i) x.put(i, true);
+        x.sec(1.5);
+        CHECK(x.names(0) == "P2P3P5P6P7" && x.names(7) == "P0P2P3P5P6");
+        CHECK(x.who[0].mods.others() == 7 && x.who[0].mods.found() == 5 && x.who[0].mods.has(ModRoom::id(2)) && !x.who[0].mods.has(ModRoom::id(1)));
+        x.sec(60);
+        CHECK(x.who[0].net.sent[ModRoom::id(1)] == 4 && x.who[0].net.sent[ModRoom::id(4)] == 4);  // 返事が無ければ 4 回でやめる
+        CHECK(x.who[0].net.sent[ModRoom::id(2)] <= 2 && x.who[0].net.sent.count(ModRoom::id(0)) == 0 && x.who[0].net.biggest == 8);
+        CHECK(x.who[0].m.writes == 0);
+        x.put(3, false); x.sec(1);
+        CHECK(x.names(0) == "P2P3P5P6P7");           // 一瞬消えただけでは忘れない
+        x.sec(2);
+        CHECK(x.names(0) == "P2P5P6P7" && x.names(3).empty() && !x.who[3].mods.inRoom() && x.who[0].mods.others() == 6);
+        const int before = x.who[0].net.sent[ModRoom::id(3)];
+        x.sec(20);
+        CHECK(x.who[0].net.sent[ModRoom::id(3)] == before);  // 出ていった人には送らない
+        x.put(3, true); x.sec(1.5);
+        CHECK(x.names(0) == "P2P3P5P6P7" && x.names(3) == "P0P2P5P6P7");
+    }
+    {
+        ModRoom x(2);                                // 相手の一覧に自分がまだ出ていないうちに合図が届いても、出てから返事をする
+        x.show(0, 0, true); x.show(0, 1, true); x.show(1, 1, true); x.sec(1);
+        CHECK(x.names(0).empty() && x.who[1].net.sent.empty());
+        x.show(1, 0, true); x.sec(1);
+        CHECK(x.names(0) == "P1" && x.names(1) == "P0");
+    }
+    {
+        ModRoom x(2);                                // 部屋にいない人からの合図・壊れた合図
+        x.put(0, true); x.sec(0.5);
+        x.who[0].net.box.push_back({ModRoom::id(1), std::string("P4IM\x01\x01\x00\x00", 8)});
+        for (const char* bad : {"", "P4IM", "xxxxxxxxxxxxxxxx"}) x.who[0].net.box.push_back({ModRoom::id(1), bad});
+        x.sec(15);
+        CHECK(x.who[0].net.sent.empty() && x.names(0).empty() && x.who[0].net.box.empty());
+    }
+    auto never = [](auto&& change) {                 // 送らない場面
+        ModRoom x(2);
+        x.put(0, true); x.put(1, true);
+        change(x.who[0]);
+        x.sec(5);
+        CHECK(x.who[0].net.sent.empty() && x.names(0).empty() && x.names(1).empty());
+    };
+    never([](ModRoom::Who& w) { w.on = false; });
+    never([](ModRoom::Who& w) { w.m.set<uint32_t>(ModRoom::R + 0x18460, 0x0C000110); });   // ランクマッチ
+    never([](ModRoom::Who& w) { w.m.set<int32_t>(ModRoom::Q, 6); });                       // 部屋の外
+    never([](ModRoom::Who& w) { w.m.set<int32_t>(ModRoom::R + 0x18430, 0); });
+    never([](ModRoom::Who& w) { w.net.id += 100; });                                       // 自分の番号が合わない
+    {
+        ModRoom x(2);                                // 途中で切ると消え、入れ直すとまた探す。前の版の相手は、対戦の共有で分かる
+        x.put(0, true); x.put(1, true); x.sec(1);
+        CHECK(x.names(0) == "P1");
+        x.who[0].on = false; x.sec(0.1);
+        CHECK(x.names(0).empty());
+        x.who[0].on = true; x.sec(1.5);
+        CHECK(x.names(0) == "P1");
+        ModRoom y(2);
+        y.who[1].mod = false;
+        y.put(0, true); y.put(1, true); y.sec(1);
+        CHECK(y.names(0).empty());
+        y.who[0].mods.tick(y.who[0].m, y.room, y.match, true, y.t, &y.who[0].net, ModRoom::id(1));
+        y.sec(1);
+        CHECK(y.names(0) == "P1");
+    }
+}
+
+TEST(room_mods_shown_in_game) {
+    JoinGame x;
+    struct Net : ShareTransport {
+        std::vector<std::pair<uint64_t, std::string>> box;
+        int sent = 0;
+        uint64_t selfId() override { return JoinGame::kBase; }
+        bool send(uint64_t, const std::string&) override { ++sent; return true; }
+        bool receive(uint64_t* f, std::string* b) override { if (box.empty()) return false; *f = box.front().first; *b = box.front().second; box.erase(box.begin()); return true; }
+    } net;
+    auto& m = x.m();
+    m.set<uint32_t>(JoinGame::R + 0x18460, 0x111);
+    m.set<int32_t>(JoinGame::Q, 7);
+    x.names[JoinGame::kBase + 2] = "Ann";
+    x.ctl().setRoomTransport(&net);
+    x.sec(1);
+    CHECK(net.sent == 1 && x.ctl().roomModNames().empty());
+    x.put(2, 2, 40); x.sec(0.3);
+    CHECK(x.lines().size() == 1 && !x.lines()[0].mod);
+    net.box.push_back({JoinGame::kBase + 2, std::string("P4IM\x01\x01\x00\x00", 8)});
+    x.sec(0.3);
+    CHECK(x.lines().size() == 1 && x.lines()[0].mod && x.ctl().roomModNames() == "Ann" && x.ctl().roomMods().found() == 1);
+    m.set<int32_t>(JoinGame::Q + 0x2D4, 0);          // 試合の外（部屋）では、パネルに名前を出す
+    x.sec(0.3);
+    std::string all;
+    for (auto& s : uiText(x.ctl().panelWindow())) all += s + "|";
+    CHECK(all.find("Ann") != std::string::npos && all.find("1 / 2 人") != std::string::npos);
+    x.ctl().onToolAction(Action::ToggleTools, m, &m);
+    goRow(x.ctl(), m, "同じ mod の人");
+    x.ctl().onToolKey(MenuKey::Right, m, &m);
+    bool saved = false;
+    for (auto& v : x.ctl().takeToolIni()) saved |= v.section == "online" && v.key == "room_mods" && v.value == "false";
+    CHECK(saved);
+    const int sent = net.sent;
+    x.sec(5);
+    CHECK(net.sent == sent && x.ctl().roomModNames().empty());
 }
 
 // ---------------------------------------------------------------- 言語

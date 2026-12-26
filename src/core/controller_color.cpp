@@ -15,6 +15,8 @@ constexpr uint64_t kPalDirty = 0x14, kPalBase = 0x48, kPalWork = 0x848, kPalCoun
 constexpr uint64_t kInfoStride = 0x28, kInfoChara = 0x454, kInfoColor = 0x460, kInfoPersona = 0x464;
 const char* const kTargets[4] = {N_("1P キャラ"), N_("1P ペルソナ"), N_("2P キャラ"), N_("2P ペルソナ")};
 constexpr uint32_t kFlashColor = 0xFFFF40FF;
+constexpr int kCharaKoromaru = 18;                      // カットインに、もう 1 枚（コロマルの色）を使うキャラ
+constexpr int kOverlaid = 28;                            // ゲームが別の色を重ねる数の上限（メガネ 20 色とシャドウタイプ 8 色）
 constexpr int kFlash = 48;  // 選んだ部分を光らせるフレーム数
 }  // namespace
 
@@ -141,6 +143,55 @@ void Controller::releaseColors(const IMemory& mem, IMemoryWriter* writer) {
         o->second.written = o->second.orig;
         colorSeen_[i] = {};
     }
+}
+
+bool Controller::recolorCutin(const IMemory& mem, int index, PaletteColors& c) const {
+    const auto info = resolve(s_.scene.info, mem);
+    if (!info || !s_.tools.enabled || !s_.color.configured() || !colorsAllowed()) return false;
+    auto i32 = [&](int side, uint64_t at) { return readAs<int32_t>(mem, *info + kInfoStride * static_cast<uint64_t>(side) + at).value_or(-1); };
+    // 作る順: 1P の体、ペルソナ、（コロマル）、2P の体、ペルソナ、（コロマル）
+    int side = 0, slot = index;
+    const int first = i32(0, kInfoChara) == kCharaKoromaru ? 3 : 2;
+    if (slot >= first) { side = 1; slot -= first; }
+    const int ch = i32(side, kInfoChara), color = i32(side, slot == 1 ? kInfoPersona : kInfoColor);
+    if (index < 0 || ch < 0 || ch >= kCharaCount || color < 0 || slot > (ch == kCharaKoromaru ? 2 : 1)) return false;
+
+    ColorSeen t;
+    t.chara = ch;
+    t.slot = slot;
+    t.fileKey = ColorBook::key(ch, color, slot == 1);
+    t.key = slot < 2 ? t.fileKey : t.fileKey + "." + std::to_string(slot);
+    t.orig = std::to_string(side + 1) + "P " + t.key;
+    const ShareLook* peer = peerLook(ColorPlace{0, t.key, t.fileKey, ch, slot, color, t.orig}, side);
+    const auto* theirs = peer && peer->pal[static_cast<size_t>(slot)] ? &*peer->pal[static_cast<size_t>(slot)] : nullptr;
+    const auto* file = peer ? nullptr : fileColors(t.fileKey, ch, slot);
+    static const ColorEdit none;
+    const ColorEdit& e = s_.color.use && slot < 2 && !peer ? book_.get(editKey(t)) : none;
+    if (!theirs && !file && e.empty()) return false;
+
+    // 届いた表には、メガネとシャドウタイプの色がもう重なっている。元の色と比べて、重なっている所を見分ける
+    PaletteColors orig = c, sheet;
+    auto gap = [&](const PaletteColors& p) { int n = 0; for (size_t k = 1; k < p.size(); ++k) n += p[k] != c[k]; return n; };
+    if (const auto it = colorOrig_.find(t.orig); it != colorOrig_.end() && it->second.known && gap(it->second.orig) <= kOverlaid) orig = it->second.orig;
+    else if (slot < 2 && paletteSource_ && paletteSource_(ch, color, slot == 1, sheet) && gap(sheet) <= kOverlaid) orig = sheet;
+
+    PaletteColors want = theirs ? *theirs : file ? *file : orig;
+    if (theirs) for (size_t k = 0; k < want.size(); ++k) want[k] = (want[k] & 0x00FFFFFF) | (orig[k] & 0xFF000000);
+    want = e.apply(want);
+    const PaletteColors before = c;
+    for (size_t k = 1; k < c.size(); ++k)  // 0 番は透明。重なっている色は、名指しで変えていないかぎりそのまま（体の色と同じ決まり）
+        if (c[k] == orig[k] || e.touches(static_cast<int>(k))) c[k] = want[k];
+    return c != before;
+}
+
+std::string Controller::cutinNote(const IMemory& mem) const {
+    std::string s;
+    const auto info = resolve(s_.scene.info, mem);
+    for (int side = 0; info && side < 2; ++side) {
+        auto i32 = [&](uint64_t at) { return std::to_string(readAs<int32_t>(mem, *info + kInfoStride * static_cast<uint64_t>(side) + at).value_or(-1)); };
+        s += i32(kInfoChara) + "." + i32(kInfoColor) + "/" + i32(kInfoPersona) + " ";
+    }
+    return s + (colorsAllowed() ? "1" : "0");
 }
 
 Controller::ColorSeen Controller::pickSeen(bool persona) const {
@@ -295,6 +346,8 @@ std::vector<Controller::ToolRow> Controller::colorRows() const {
     note.kind = UiRow::Kind::Text;
     note.tone = UiRow::Tone::Dim;
     note.label = tr("同じキャラの同じカラーを使うと、自動でつきます。変わるのは自分の画面だけです");
+    out.push_back({Tool::None, note});
+    note.label = tr("カットインの色は、次に試合を読み込んだときに変わります");
     out.push_back({Tool::None, note});
     return out;
 }

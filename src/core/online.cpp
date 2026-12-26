@@ -170,6 +170,7 @@ OnlineConfig OnlineConfig::fromIni(const Ini& ini, std::vector<std::string>* w) 
     if (const auto v = ini.getInt("online", "input_delay", -1); v >= 0 && v <= kDelayMax) c.inputDelay = delayCode(static_cast<int>(v));
     c.rematch = ini.getBool("online", "rematch", false);
     c.joinNotice = ini.getBool("online", "join_notice", true);
+    c.roomMods = ini.getBool("online", "room_mods", true);
     c.bgm = static_cast<int>(std::clamp<int64_t>(ini.getInt("online", "bgm", -1), -1, 0xFFF));
     c.bgmFile = unescapeName(ini.get("online", "bgm_file"));
     if (!c.bgmFile.empty()) c.bgm = -1;

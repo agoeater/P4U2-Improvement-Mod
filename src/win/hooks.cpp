@@ -1,6 +1,9 @@
 #include "hooks.hpp"
 
 #include <windows.h>
+#include <intrin.h>
+
+#include <cstring>
 
 #include "log.hpp"
 #include "mod.hpp"
@@ -15,6 +18,7 @@ constexpr int kD3D9_CreateDevice = 16;
 constexpr int kD3D9Ex_CreateDeviceEx = 20;
 constexpr int kDev_Reset = 16;
 constexpr int kDev_Present = 17;
+constexpr int kTex_UnlockRect = 20;
 constexpr int kDevEx_PresentEx = 121;
 constexpr int kDevEx_ResetEx = 132;
 constexpr int kSwap_Present = 3;
@@ -26,6 +30,7 @@ using CreateDeviceEx_t = HRESULT(STDMETHODCALLTYPE*)(IDirect3D9Ex*, UINT, D3DDEV
                                                      IDirect3DDevice9Ex**);
 using Reset_t = HRESULT(STDMETHODCALLTYPE*)(IDirect3DDevice9*, D3DPRESENT_PARAMETERS*);
 using Present_t = HRESULT(STDMETHODCALLTYPE*)(IDirect3DDevice9*, const RECT*, const RECT*, HWND, const RGNDATA*);
+using UnlockRect_t = HRESULT(STDMETHODCALLTYPE*)(IDirect3DTexture9*, UINT);
 using PresentEx_t = HRESULT(STDMETHODCALLTYPE*)(IDirect3DDevice9Ex*, const RECT*, const RECT*, HWND,
                                                 const RGNDATA*, DWORD);
 using ResetEx_t = HRESULT(STDMETHODCALLTYPE*)(IDirect3DDevice9Ex*, D3DPRESENT_PARAMETERS*, D3DDISPLAYMODEEX*);
@@ -36,6 +41,7 @@ CreateDevice_t oCreateDevice = nullptr;
 CreateDeviceEx_t oCreateDeviceEx = nullptr;
 Reset_t oReset = nullptr;
 Present_t oPresent = nullptr;
+UnlockRect_t oUnlockRect = nullptr;
 PresentEx_t oPresentEx = nullptr;
 ResetEx_t oResetEx = nullptr;
 SwapPresent_t oSwapPresent = nullptr;
@@ -84,6 +90,20 @@ HRESULT STDMETHODCALLTYPE hkPresent(IDirect3DDevice9* dev, const RECT* s, const 
     return hr;
 }
 
+// ゲームの、カットイン用の色の表を作る関数（カットインの準備だけが使う）の中で、色を書き終えて UnlockRect を呼んだ直後の場所。
+// このあとゲームが UpdateTexture で画面用の絵に写すので、その前に直す。UpdateTexture そのものには割り込めない
+// （デバイスの表の前のほうは、BeginStateBlock のたびに d3d9 が書き直すため。テクスチャの表は書き直されない）
+constexpr uintptr_t kCutinReturn = 0x055E89;
+constexpr unsigned char kCutinCall[] = {0xFF, 0x90, 0xA0, 0x00, 0x00, 0x00};
+
+HRESULT STDMETHODCALLTYPE hkUnlockRect(IDirect3DTexture9* tex, UINT level) {
+    const auto* from = static_cast<const unsigned char*>(_ReturnAddress());
+    const HRESULT hr = oUnlockRect(tex, level);
+    static const auto* const at = reinterpret_cast<const unsigned char*>(GetModuleHandleW(nullptr)) + kCutinReturn;
+    if (from == at && SUCCEEDED(hr) && std::memcmp(from - sizeof kCutinCall, kCutinCall, sizeof kCutinCall) == 0) Mod::instance().onCutinPalette(tex);
+    return hr;
+}
+
 HRESULT STDMETHODCALLTYPE hkPresentEx(IDirect3DDevice9Ex* dev, const RECT* s, const RECT* d, HWND w,
                                       const RGNDATA* r, DWORD f) {
     ++t_inPresent;
@@ -118,6 +138,11 @@ void hookDevice(IDirect3DDevice9* dev, bool isEx) {
     if (SUCCEEDED(dev->GetSwapChain(0, &sc)) && sc) {
         patchVtable(sc, kSwap_Present, &hkSwapPresent, &oSwapPresent);
         sc->Release();
+    }
+    IDirect3DTexture9* tex = nullptr;  // 表はどのテクスチャでも同じなので、1 枚作って表だけ書きかえる
+    if (SUCCEEDED(dev->CreateTexture(1, 1, 1, 0, D3DFMT_A8R8G8B8, D3DPOOL_SYSTEMMEM, &tex, nullptr)) && tex) {
+        patchVtable(tex, kTex_UnlockRect, &hkUnlockRect, &oUnlockRect);
+        tex->Release();
     }
     Mod::instance().onDeviceCreated(dev);
     Log::line(isEx ? tr("Direct3D 9Ex のデバイスに割り込みました") : tr("Direct3D 9 のデバイスに割り込みました"));

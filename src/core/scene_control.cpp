@@ -27,6 +27,8 @@ constexpr int kStageIds = 0x37, kBgmIds = 157, kRows = 13, kRowStage = 10, kRowB
 constexpr int32_t kFlagShadow = 4, kFlagSpecial = 0x18;  // 0x18 はキャラ 16 だけに付く
 constexpr int32_t kExitReload = 5;                       // 対戦カードから試合を読み直す
 constexpr int kModeOnline = 4, kModeTraining = 9;
+// 対戦の状態の中の位置: 状態、小状態、入ったばかりの印、頼みごとの列（32 個）とその読む位置、案内 2 つ
+constexpr uint64_t kNetStep = 4, kNetFresh = 8, kNetQueue = 0x24, kNetQueueAt = 0xA4, kNetPopupA = 0xAC, kNetPopupB = 0xBC;
 // 対戦カードの管理データ・読み込みタスク
 constexpr uint64_t kVsCount = 0x8, kVsFlags = 0x190, kLoadState = 0x79AC, kLoadFlags = 0x79B4;
 constexpr int32_t kLoadFirstHalf = 3;
@@ -409,7 +411,15 @@ bool SceneControl::settled(const IMemory& m) const {
     if (!c_.configured() || !offline(m)) return false;
     auto net = resolve(c_.net, m);
     const auto state = net ? readAs<int32_t>(m, *net) : std::nullopt;
-    if (!state || *state != 0) return false;  // 同じ場面でも、オンラインの部屋やロビーにいる
+    if (!state) return false;
+    if (*state != 0) {
+        // メニューで NETWORK を開くと状態 1 になり、そのあとはオフラインで遊んでいてもつながったまま。小状態 1 で何も頼まれていない間は、
+        // 0 のときと同じで、ただ待っているだけ。対戦探し・ロビー・部屋は別の番号なので、ここでは断る
+        auto is = [&](uint64_t off, int32_t v) { const auto x = readAs<int32_t>(m, *net + off); return x && *x == v; };
+        const auto at = readAs<int32_t>(m, *net + kNetQueueAt);
+        if (*state != 1 || !is(kNetStep, 1) || !is(kNetFresh, 0) || !is(kNetPopupA, 0) || !is(kNetPopupB, 0) || !at || *at < 0 || *at >= 32 ||
+            !is(kNetQueue + 4 * static_cast<uint64_t>(*at), 0)) return false;
+    }
     const auto next = readInfo(m, kNextScene), exit = readInfo(m, kExit), hold = readInfo(m, kExitHold), mode = readInfo(m, kMode);
     return next && exit && hold && mode && *mode != kModeOnline && *next == kNoScene && *exit == 0 && *hold == 0;
 }

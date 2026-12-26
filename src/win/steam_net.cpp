@@ -10,7 +10,6 @@
 namespace p4im::win {
 
 namespace {
-constexpr int kChannel = 0x5034;      // 「P4」。ゲームは使っていない番号
 constexpr int kReliable = 8;          // 順番どおりに必ず届ける
 constexpr int kMaxMessage = 2048;
 
@@ -58,7 +57,7 @@ bool SteamNet::ready() {
         self_ = u ? id(u) : 0;
         net_ = self_ ? net() : nullptr;
     }
-    if (!net_) Log::line(tr("Steam の通信を使えないので、カラーと曲の共有はしません"));
+    if (!net_ && channel_ == kShareChannel) Log::line(tr("Steam の通信を使えないので、カラーと曲の共有はしません"));
     return net_ != nullptr;
 }
 
@@ -68,13 +67,13 @@ bool SteamNet::send(uint64_t to, const std::string& bytes) {
     if (!ready() || bytes.size() > kMaxMessage) return false;
     Identity who;
     who.id = to;
-    return gSend(net_, &who, bytes.data(), static_cast<uint32_t>(bytes.size()), kReliable, kChannel) == 1;
+    return gSend(net_, &who, bytes.data(), static_cast<uint32_t>(bytes.size()), kReliable, channel_) == 1;
 }
 
 bool SteamNet::receive(uint64_t* from, std::string* bytes) {
     if (!ready()) return false;
     Message* m = nullptr;
-    if (gReceive(net_, kChannel, &m, 1) != 1 || !m) return false;
+    if (gReceive(net_, channel_, &m, 1) != 1 || !m) return false;
     *from = m->peer.type == 16 ? m->peer.id : 0;
     bytes->clear();
     if (m->data && m->size > 0 && m->size <= kMaxMessage) bytes->assign(static_cast<const char*>(m->data), static_cast<size_t>(m->size));

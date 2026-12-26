@@ -97,6 +97,12 @@ std::string Controller::shareNote() const {
     return s + " / " + trf("曲は自分 {0}・相手 {1}", song(onlineSong()), song(share_.peerBgm()));
 }
 
+std::string Controller::roomModNames() const {
+    std::string s;
+    for (auto& n : mods_.names()) s += (s.empty() ? "" : ", ") + (n.empty() ? std::string(tr("（名前が分かりません）")) : n);
+    return s;
+}
+
 std::string Controller::peerColorText() const {
     const auto* l = share_.peerLook();
     return !l ? "" : !changed(*l) ? tr("相手はゲームの色のままです") : peerShown_ ? tr("相手のカラーを付けています") : tr("カラーを受け取りました");

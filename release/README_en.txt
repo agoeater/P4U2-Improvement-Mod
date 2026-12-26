@@ -1,4 +1,4 @@
-﻿P4U2 Improvement Mod  v20
+﻿P4U2 Improvement Mod  v21
 For the Steam version of Persona 4 Arena Ultimax (unofficial)
 
 == Read this first ==
@@ -48,7 +48,7 @@ These keys are not passed to the game (by default the game also uses TAB as STAR
   control from any point, hiding the life gauge, music, color editor, button assignment, V-Sync, restarting the game
 - Skip the versus screen with a button (offline)
 - History of your online grade, color and PSR, plus ping and rollback during matches
-- Start training from the title screen, the main menu or training character select: press HOME there, pick characters, stage, music and which
+- Start training from the title screen, the main menu (also after opening NETWORK) or training character select: press HOME there, pick characters, stage, music and which
   side you control (1P or 2P), and go straight in. It remembers your last setup, so HOME and confirm is enough. The
   first time, enter Training Mode the normal way once.
 - The scaling row also shows each character's combo rate, the Shadow type (90%) and an opponent in Awakening (62.5%)
@@ -63,6 +63,8 @@ The pictures in the HOME menu are made from your own game files the first time y
 - BBCF .cfpl files can't be used (different characters and color layout).
 - Outside a match, pick the character and color number first. Colors also show in online
   matches (only on your own screen; "Online" on the same screen turns this off).
+- Cut-ins (supers, Awakening, Instant Kill and so on) use the same colors. The game paints them while a match loads, so
+  if you change colors during a match, the cut-ins follow the next time a match loads.
 
 == Playing your own music ==
 - TAB > "Add music" opens a window where you choose your files (.mp3, .m4a, .aac, .wav, .wma or .flac, several at once).
@@ -82,8 +84,8 @@ input delay and automatic rematches change only if you turn those on below.
 - Sharing: with an opponent who has the same mod, you exchange colors and the "Match music" chosen in TAB. If both picked
   a song, player 1's song plays. Songs you don't own are not played. "Sharing" in TAB can be set to colors only or off.
 - To do this, the mod sends your opponent one short "I have this mod" message. Their Steam ID is used only as the address;
-  your opponent's name and ID are never shown or saved. With "Sharing" off, "Versus screen" on Show,
-  "Input delay" on Game default and "Rematch" on Don't use, nothing is sent.
+  their ID is never shown and their name is never saved. With "Sharing" off, "Versus screen" on Show,
+  "Input delay" on Game default, "Rematch" on Don't use and "Mod users" on Off, nothing is sent.
 - Versus screen (off by default, experimental): set it to Skip in TAB to skip the versus screen automatically. It works only in
   player matches with just two people in the room, when your opponent also has v18 or later set to Skip. Both sides move on
   together once both have finished loading.
@@ -98,6 +100,10 @@ input delay and automatic rematches change only if you turn those on below.
   in character select, behind a "Rematch" screen. Pick "Yes, and save the replay" to keep the replay ("Yes" alone does not
   save it). Confirm and Cancel are the same buttons as in the game's menus. To take over, press Cancel in the room, or any
   direction or button other than Confirm in character select. Not available in ranked matches or rooms with three or more people.
+- Mod users (on by default, experimental): in player match rooms, the panel at the top left (F1) and TAB list the names of the people
+  who have this mod. To find out, the mod sends everyone in the room, spectators included, a short "I have this mod" message, so
+  they can see that you have it too. They need v21 or later with this turned on (people with v18 to v20 show up once you play
+  them). Names are only shown, never saved or sent. Set "Mod users" to Off in TAB to stop the messages as well.
 - Join notice (on by default, experimental): when someone joins the room during a player match, their name and their ping to
   the host appear at the top of the screen for a few seconds (their ping to you if you are the host). The mod only reads
   values the game already has, and the match is not affected. The name is only shown, never saved or sent. Turn it off with

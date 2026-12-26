@@ -27,6 +27,7 @@ struct JoinLine {
     int ping = -1;         // ms。-1 = まだ測れていない
     bool toMe = false;     // 自分が部屋主（ping は自分との間の値）
     bool left = false;     // もう部屋にいない
+    bool mod = false;      // 同じ mod を入れている（room_mods.hpp）
     double since = 0;      // 出し始めた時刻
 };
 
@@ -37,6 +38,8 @@ public:
     // on = 設定がオンで、プレイヤーマッチの対戦中（自分が対戦している）
     void tick(const IMemory& mem, const AddrExpr& session, bool on, double now);
     const std::vector<JoinLine>& lines() const { return lines_; }
+    // 同じ mod を入れている人に印を付ける
+    template <typename F> void mark(F has) { for (size_t i = 0; i < lines_.size(); ++i) lines_[i].mod = has(entries_[i].id); }
     int joined() const { return joined_; }   // 今の対戦で入ってきた人の数
 
 private:

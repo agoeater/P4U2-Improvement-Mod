@@ -1,4 +1,4 @@
-﻿P4U2 Improvement Mod  v20
+﻿P4U2 Improvement Mod  v21
 Para a versão Steam de Persona 4 Arena Ultimax (não oficial)
 
 == Leia antes de usar ==
@@ -49,7 +49,7 @@ Essas teclas não chegam ao jogo (por padrão o jogo também usa TAB como START;
   reiniciar o jogo
 - Pular a tela de versus com um botão (offline)
 - Evolução do seu grau, cor e PSR online, além de ping e rollback durante as partidas
-- Iniciar o treino pelo título, pelo menu principal ou pela seleção de personagens do treino: pressione HOME, escolha personagens, cenário, música e
+- Iniciar o treino pelo título, pelo menu principal (também depois de abrir NETWORK) ou pela seleção de personagens do treino: pressione HOME, escolha personagens, cenário, música e
   o lado a controlar (1P ou 2P) e comece direto. O mod lembra a última configuração, então basta HOME e confirmar. Na
   primeira vez, entre uma vez no Modo Treino do jeito normal.
 - A linha de redução também mostra a taxa de combo de cada personagem, o tipo Sombra (90%) e o rival desperto
@@ -64,6 +64,8 @@ As imagens do menu HOME são criadas a partir dos arquivos do seu próprio jogo 
 - Os .cfpl do BBCF não servem (personagens e ordem de cores diferentes).
 - Fora de uma partida, escolha antes o personagem e o número da cor. As cores também
   aparecem em partidas online (só na sua tela; "Online" na mesma tela desativa).
+- Os cut-ins (supers, Despertar, Instant Kill etc.) usam as mesmas cores. O jogo os pinta enquanto a partida carrega; se você
+  mudar as cores durante a partida, os cut-ins mudam na próxima vez que uma partida carregar.
 
 == Suas próprias músicas ==
 - TAB > "Adicionar música" abre uma janela para escolher os arquivos (.mp3, .m4a, .aac, .wav, .wma ou .flac, vários de
@@ -84,8 +86,8 @@ entrada e a revanche automática só mudam se você ligar essas opções abaixo.
 - Compartilhar: com um adversário que tem o mesmo mod, vocês trocam as cores e a "Música online" escolhida no TAB. Se os
   dois escolheram, toca a do jogador 1. Músicas que você não tem não tocam. No TAB, dá para deixar só cores ou desligar.
 - Para isso, o mod envia ao adversário uma única mensagem curta dizendo que você usa o mod. O ID Steam dele serve só como
-  endereço; o nome e o ID dele nunca são mostrados nem salvos. Com "Compartilhar" em Não e "Tela de versus" em Mostrar, "Atraso de entrada" no padrão
-  e "Revanche" em Não usar, nada é enviado.
+  endereço; o ID nunca é mostrado e o nome nunca é salvo. Com "Compartilhar" em Não e "Tela de versus" em Mostrar, "Atraso de entrada" no padrão
+  "Revanche" em Não usar e "Com este mod" desligado, nada é enviado.
 - Tela de versus (desligado por padrão, experimental): escolha Pular no TAB para pular a tela automaticamente. Só funciona em
   partidas de jogadores com só duas pessoas na sala, quando o adversário também usa a v18 ou mais nova em Pular. Os dois
   avançam juntos quando ambos terminam de carregar.
@@ -101,6 +103,11 @@ entrada e a revanche automática só mudam se você ligar essas opções abaixo.
   salva). Confirmar e Cancelar são os mesmos botões dos menus do jogo. Para assumir o controle, aperte Cancelar na sala, ou uma
   direção ou qualquer botão que não seja Confirmar na seleção. Não funciona em partidas ranqueadas nem em salas com três ou mais
   pessoas.
+- Com este mod (ligado por padrão, experimental): nas salas de partida de jogadores, o painel no alto à esquerda (F1) e o TAB mostram
+  os nomes de quem tem este mod. Para descobrir, o mod envia a todos na sala, inclusive espectadores, uma mensagem curta dizendo
+  que você o usa; assim, eles também ficam sabendo. É preciso que tenham a v21 ou mais nova com a opção ligada (quem tem da v18 à
+  v20 aparece depois que vocês jogam). Os nomes só aparecem na tela; não são salvos nem enviados. Desligue "Com este mod" no TAB
+  para também não enviar a mensagem.
 - Aviso de entrada (ligado por padrão, experimental): quando alguém entra na sala durante uma partida de jogadores, o nome e o
   ping até o anfitrião aparecem por alguns segundos no alto da tela (o ping até você, se você for o anfitrião). O mod só lê
   valores que o jogo já tem e não afeta a partida. O nome só é mostrado; nunca é salvo nem enviado. Para desligar, use

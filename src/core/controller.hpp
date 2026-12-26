@@ -21,6 +21,7 @@
 #include "hitbox.hpp"
 #include "input_log.hpp"
 #include "join_notice.hpp"
+#include "room_mods.hpp"
 #include "rematch.hpp"
 #include "mode_gate.hpp"
 #include "music_files.hpp"
@@ -183,13 +184,21 @@ public:
     void colorsSaved() { colorsChanged_ = false; }
     void releaseColors(const IMemory& mem, IMemoryWriter* writer);  // 元の色に戻す（設定の読み直しの前に呼ぶ）
     void releaseHud(const IMemory& mem, IMemoryWriter* writer);
+    // カットイン（超必殺技・覚醒など）の色。ゲームは試合の読み込みのときに、キャラの色の表をカットイン用にもう 1 枚ずつ作り、
+    // その色で絵を塗ったものを試合中ずっと使う。index = その読み込みで何枚目の表か。c を自作カラーに直したら true
+    bool recolorCutin(const IMemory& mem, int index, PaletteColors& c) const;
+    std::string cutinNote(const IMemory& mem) const;  // 記録用: 「1P のキャラ.体の色/ペルソナの色 2P の同じもの 色を付けてよいか」（番号のまま）
     // 同じ mod の相手との共有（controller_share.cpp）
     void setShareTransport(ShareTransport* t) { shareNet_ = t; }
     const Share& share() const { return share_; }
     const NetDelay& netDelay() const { return delay_; }
     // 対戦中の入室のお知らせ。名前は Windows 側が Steam から取り出す
-    void setNameOf(JoinNotice::NameOf f) { joins_.setNameOf(std::move(f)); }
+    void setNameOf(JoinNotice::NameOf f) { mods_.setNameOf(f); joins_.setNameOf(std::move(f)); }
     const JoinNotice& joins() const { return joins_; }
+    // 部屋で同じ mod を入れている人。合図は、共有とは別のチャンネルで送る
+    void setRoomTransport(ShareTransport* t) { roomNet_ = t; }
+    const p4im::RoomMods& roomMods() const { return mods_; }
+    std::string roomModNames() const;
     // プレイヤーマッチの再戦（rematch.hpp）
     const Rematch& rematch() const { return rematch_; }
     void onRematchKey(MenuKey k, double now) { rematch_.onKey(k, now); }
@@ -284,7 +293,7 @@ private:
         None, Pause, Step, StateSlot, StateSave, StateLoad, RecSlot, RecSave, RecFile, RecLoad, RecMirror, RecEdit,
         ShowHit, HitAll, HitHurt, HitHit, HitPush, HitThrow, HitOrigin, HitSide1, HitSide2, HitLine, HitFill, ShowMeter, ShowDamage, ShowInput,
         ReplaySeek, ReplaySide, ReplayTake, ReplayRetry, Bgm, Hud, ColorPage, Vsync,
-        ColorTarget, ColorChara, ColorNo, ColorBody, ColorFile, ColorPartRow, ColorOne, ColorHue, ColorSat, ColorVal, ColorPartReset, ColorReset, ColorSave, ColorUse, ColorOnline, ShareMode, CardSkip, InputDelay, Rematch, JoinNotice, OnlineBgm, MusicAdd, PadSwap, PadPage, Language, Update, Restart, Pad0, Pad1, Pad2, Pad3, PadBack,
+        ColorTarget, ColorChara, ColorNo, ColorBody, ColorFile, ColorPartRow, ColorOne, ColorHue, ColorSat, ColorVal, ColorPartReset, ColorReset, ColorSave, ColorUse, ColorOnline, ShareMode, CardSkip, InputDelay, Rematch, JoinNotice, RoomMods, OnlineBgm, MusicAdd, PadSwap, PadPage, Language, Update, Restart, Pad0, Pad1, Pad2, Pad3, PadBack,
     };
     struct ToolRow { Tool id; UiRow row; };
     std::vector<ToolRow> toolRows() const;
@@ -354,6 +363,8 @@ private:
     Share share_;
     NetDelay delay_;
     JoinNotice joins_;
+    p4im::RoomMods mods_;
+    ShareTransport* roomNet_ = nullptr;
     p4im::Rematch rematch_;
     bool shareOk_ = false, cardReady_ = false;  // cardReady_ = この試合の対戦カードで、読み込みが終わった
     int shareTick_ = 0, fightFrames_ = 0, bgmWant_ = -1, bgmPlayed_ = -1;

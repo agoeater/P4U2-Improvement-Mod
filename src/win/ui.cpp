@@ -443,13 +443,21 @@ void drawJoins(Overlay& o, const std::vector<JoinLine>& lines, double now, int w
         const std::string label = l.ping < 0 && l.left ? tr("すぐに退室しました") : l.toMe ? tr("自分との回線") : tr("部屋主との回線");
         const std::string value = l.ping >= 0 ? std::to_string(l.ping) + " ms" : l.left ? "" : tr("測定中…");
         const float whoW = o.measure(who, px, true), labelW = o.measure(label, sub, false), valueW = value.empty() ? 0 : 8 * s + o.measure(value, px, true);
-        const float W = pad * 2 + whoW + gap + labelW + valueW + (l.ping >= 0 ? 8 * s + bars : 0);
+        const float tagW = l.mod ? std::round(o.measure("mod", sub, true) + 14 * s) : 0;  // 同じ mod を入れている人の印
+        const float W = pad * 2 + whoW + (l.mod ? 8 * s + tagW : 0) + gap + labelW + valueW + (l.ping >= 0 ? 8 * s + bars : 0);
         const float x = std::round((static_cast<float>(w) - W) / 2), mid = y + H / 2;
         o.round(x, y, x + W, y + H, 6 * s, kBg);
         o.roundFrame(x, y, x + W, y + H, 6 * s, th.accent);
         float cx = x + pad;
         o.text(who, cx, mid, px, true, kText);
-        cx += whoW + gap;
+        cx += whoW;
+        if (l.mod) {
+            cx = std::round(cx + 8 * s);
+            o.round(cx, mid - 10 * s, cx + tagW, mid + 10 * s, 4 * s, th.accent);
+            o.text("mod", cx + 7 * s, mid, sub, true, 0xFF12141A);
+            cx += tagW;
+        }
+        cx += gap;
         o.text(label, cx, mid, sub, false, kDim);
         cx += labelW;
         const int n = pingBars(l.ping);

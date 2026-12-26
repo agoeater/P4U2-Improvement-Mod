@@ -9,8 +9,8 @@ an issue.
 ## Short version
 
 - It runs inside the game's own process, as a `d3d9.dll` that the game loads. It doesn't open or change other processes.
-- It creates two kinds of network traffic: small messages to your current opponent, through Steam, and a check for new
-  versions on GitHub over HTTPS. It has no telemetry.
+- It creates two kinds of network traffic: small messages through Steam, to your current opponent and to the people in
+  your Player Match room, and a check for new versions on GitHub over HTTPS. It has no telemetry.
 - It downloads one thing only: its own new `d3d9.dll` from this repository's Releases, after you choose "Update".
 - It writes files only in the game folder. All of them start with `p4u2im`, except `d3d9.dll` itself when you update.
 - The DLL doesn't touch the registry.
@@ -32,7 +32,8 @@ Code: [src/win/steam_net.cpp](src/win/steam_net.cpp) (sending and receiving), [s
   frames you picked and whether they are in use, and your answer to "Rematch?", are sent as small numbers.
 - The opponent's Steam ID is read from the game and used only as the address. It is not shown, logged or saved.
 - It is **on by default**. To turn it off, use `TAB` > "Sharing", or set `share = off` under `[online]` in `p4u2im.ini`.
-  With sharing, the versus screen skip, the input delay and rematches all off, nothing is sent or read.
+  With sharing, the versus screen skip, the input delay and rematches all off, none of these messages are sent or read.
+  The room message below has its own switch.
 
 How received messages are handled:
 
@@ -43,6 +44,22 @@ How received messages are handled:
 - The content is only ever used as colors, as a song number, or as the versus screen, input delay and rematch signals. It is
   never used as code, text or a file path. Colors and signals are not written to disk; the log only notes things like the
   character and color number, the song and the agreed delay. A song you don't own is not played.
+
+## Network: who else in the room has this mod
+
+Code: [src/core/room_mods.cpp](src/core/room_mods.cpp).
+
+- In a Player Match room, the mod sends an 8-byte "I have this mod" message to **everyone in the room, including people
+  who are only watching**, on a second Steam channel (`0x5035`). People with the mod answer with another 8 bytes. This is how
+  you see who else has it, and it also means that **they can see that you have it**.
+- Someone who doesn't answer gets the message at most four times while they stay in the room (at once, then at gaps of 3, 6 and 12
+  seconds). The game itself shows them nothing.
+- It sends and answers only to people the game currently lists in the room. The messages contain nothing else, and
+  anything that isn't exactly one of the two 8-byte messages is ignored.
+- The names of people with the mod are looked up through Steam on your PC and shown on your screen. Names and IDs are not
+  saved, logged or sent. The log only says that someone was found.
+- It is **on by default**. To turn it off, use `TAB` > "Mod users", or set `room_mods = false` under `[online]`. Then
+  nothing is sent to the room and nothing is answered. It never runs in ranked matches.
 
 ## Names of people who join your room
 
@@ -102,10 +119,13 @@ Code: `src/win/mod.cpp`, `src/win/log.cpp`, `src/win/preview_build.cpp`, `src/co
 
 ## Game memory and hooks
 
-- Function pointers are replaced in the Direct3D 9 tables (to draw), the game's import of `XInputGetState`, and four of
+- Function pointers are replaced in the Direct3D 9 tables (to draw, and to color the cut-ins), the game's import of `XInputGetState`, and four of
   the game's own input tables (to use the menus with a pad or stick). Code: `src/win/hooks.cpp`, `src/win/pad.cpp`.
 - The game's program code is not patched. The function that writes to game memory refuses executable pages
   (`src/win/memory.cpp`).
+- For cut-ins, the mod changes the 256 colors in the small picture that the game hands to Direct3D while a match loads
+  (`hkUnlockRect` in `src/win/hooks.cpp`). It does this only when the call comes from the one place in the game that prepares
+  cut-ins, and doesn't write to the game's own memory for it.
 - To change the music and load its own menu pictures, it calls a few of the game's functions, after checking that their
   first bytes are as expected (`src/win/jukebox.cpp`, `src/win/game_files.cpp`).
 - "Start training" writes your choices to the game's own match settings and asks the game to move on to the match. It works
@@ -146,10 +166,10 @@ If you'd rather not run it, copy `d3d9.dll` by hand.
 ## Checking it yourself
 
 - **The safest way is to build it from this source** (see [README.md](README.md#build-it-yourself)) and use your own `d3d9.dll`.
-- To check the release file: the `d3d9.dll` in the v20 release was compared with one built from this source using MSVC
-  19.44.35230. Only 16 of its 1,510,400 bytes differed: two compiler-made names that depend on the folder the source is in,
-  and the build time stored in the file. SHA-256 of the `d3d9.dll` in v20 (the same file is in the zip and on its own):
-  `c356c29e6f7bec4992d0f6524dde217f3653d1bbe7d0e3dc9b19a3a8782a38c9`
+- To check the release file: the `d3d9.dll` in the v21 release was compared with one built from this source using MSVC
+  19.44.35230. Only 16 of its 1,537,536 bytes differed: two compiler-made names that depend on the folder the source is in,
+  and the build time stored in the file. SHA-256 of the `d3d9.dll` in v21 (the same file is in the zip and on its own):
+  `2a3e40a70266924b5201dbaf35cfd3bda399c2905f3f76ebbe4e15e33ad5c731`
 - To list every place that sends data, starts a program, loads a DLL or writes a file:
 
 ```sh

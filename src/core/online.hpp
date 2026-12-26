@@ -51,6 +51,7 @@ struct OnlineConfig {
     int inputDelay = 0;     // 入力遅延（0 = ゲームのまま、7 = 0 フレーム）。使う条件と持ち方は net_delay.hpp
     bool rematch = false;   // 試合のあとに再戦を選べるようにするか。使う条件は rematch.hpp
     bool joinNotice = true;  // 対戦中に誰かが部屋へ入ってきたら知らせるか（プレイヤーマッチだけ。join_notice.hpp）
+    bool roomMods = true;    // 部屋で、同じ mod を入れている人を見分けるか（プレイヤーマッチだけ。room_mods.hpp）
     int bgm = -1;      // オンラインの対戦で鳴らす曲（-1 = ゲームのまま）
     std::string bgmFile;  // 取り込んだ曲を選んだときの名前（こちらは相手に送らない）
     bool graph = true; // 対戦中の右下のグラフを出すか

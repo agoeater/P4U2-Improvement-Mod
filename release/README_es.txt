@@ -1,4 +1,4 @@
-﻿P4U2 Improvement Mod  v20
+﻿P4U2 Improvement Mod  v21
 Para la versión de Steam de Persona 4 Arena Ultimax (no oficial)
 
 == Lee esto primero ==
@@ -49,7 +49,7 @@ Estas teclas no llegan al juego (por defecto el juego también usa TAB como STAR
   V-Sync, reiniciar el juego
 - Saltar la pantalla de versus con un botón (sin conexión)
 - Evolución de tu grado, color y PSR en línea, además de ping y rollback durante los combates
-- Empezar el entrenamiento desde el título, el menú principal o la selección de personaje del entrenamiento: pulsa HOME, elige personajes, escenario,
+- Empezar el entrenamiento desde el título, el menú principal (también después de abrir NETWORK) o la selección de personaje del entrenamiento: pulsa HOME, elige personajes, escenario,
   música y el lado a controlar (1P o 2P) y empieza directamente. Recuerda la última configuración, así que basta con
   HOME y confirmar. La primera vez, entra una vez en Entrenamiento de la forma normal.
 - La línea de reducción también muestra la tasa de combo de cada personaje, el tipo Sombra (90%) y al rival despierto
@@ -66,6 +66,8 @@ Las imágenes del menú HOME se crean con los archivos de tu propio juego la pri
 - Los .cfpl de BBCF no sirven (personajes y orden de colores distintos).
 - Fuera de un combate, elige antes el personaje y el número de color. Los colores también se
   ven en línea (solo en tu pantalla; "En línea" en la misma pantalla lo desactiva).
+- Los cut-ins (supers, Despertar, Instant Kill, etc.) usan los mismos colores. El juego los pinta mientras carga el combate; si
+  cambias los colores durante el combate, los cut-ins cambian la próxima vez que se cargue uno.
 
 == Tu propia música ==
 - TAB > "Añadir música" abre una ventana para elegir los archivos (.mp3, .m4a, .aac, .wav, .wma o .flac, varios a la vez).
@@ -86,8 +88,8 @@ retardo de entrada y la revancha automática solo cambian si los activas abajo.
 - Compartir: con un rival que tiene el mismo mod, se intercambian los colores y la "Música online" elegida en TAB. Si ambos
   eligieron, suena la del jugador 1. Las canciones que no tienes no suenan. En TAB puedes dejar solo colores o apagarlo.
 - Para ello, el mod envía al rival un único mensaje corto que dice que usas el mod. Su ID de Steam solo sirve de dirección;
-  su nombre y su ID nunca se muestran ni se guardan. Con "Compartir" en No y "Pantalla versus" en Mostrar, "Retardo de entrada" por defecto
-  y "Revancha" en No usar, no se envía nada.
+  su ID nunca se muestra y su nombre nunca se guarda. Con "Compartir" en No y "Pantalla versus" en Mostrar, "Retardo de entrada" por defecto
+  "Revancha" en No usar y "Con este mod" desactivado, no se envía nada.
 - Pantalla versus (apagado por defecto, experimental): elige Saltar en TAB para saltarla automáticamente. Solo funciona en
   combates de jugadores con solo dos personas en la sala, cuando el rival también usa la v18 o posterior en Saltar. Los dos
   avanzan a la vez cuando ambos terminan de cargar.
@@ -103,6 +105,11 @@ retardo de entrada y la revancha automática solo cambian si los activas abajo.
   conservarla ("Sí" sola no la guarda). Confirmar y Cancelar son los mismos botones que en los menús del juego. Para tomar el
   control, pulsa Cancelar en la sala, o una dirección o cualquier botón que no sea Confirmar en la selección. No funciona en
   combates clasificatorios ni en salas con tres o más personas.
+- Con este mod (activado por defecto, experimental): en las salas de combate de jugadores, el panel de arriba a la izquierda (F1) y TAB
+  muestran los nombres de quienes tienen este mod. Para saberlo, el mod envía a todos en la sala, incluidos los espectadores, un
+  mensaje corto que dice que lo usas, así que ellos también lo ven. Necesitan la v21 o posterior con esta opción activada (quienes
+  tienen de la v18 a la v20 aparecen cuando juegas con ellos). Los nombres solo se muestran; no se guardan ni se envían. Desactiva
+  "Con este mod" en TAB para no enviar tampoco el mensaje.
 - Aviso de entrada (activado por defecto, experimental): cuando alguien entra en la sala durante un combate de jugadores, su
   nombre y su ping con el anfitrión aparecen unos segundos en la parte superior (el ping contigo, si eres el anfitrión). El mod
   solo lee valores que el juego ya tiene y no afecta al combate. El nombre solo se muestra; nunca se guarda ni se envía. Se

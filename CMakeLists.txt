@@ -28,6 +28,7 @@ add_library(p4im_core STATIC
   src/core/share.cpp
   src/core/net_delay.cpp
   src/core/join_notice.cpp
+  src/core/room_mods.cpp
   src/core/rematch.cpp
   src/core/bgm_pack.cpp
   src/core/music_files.cpp

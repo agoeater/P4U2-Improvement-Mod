@@ -124,6 +124,8 @@ void Controller::tick(const IMemory& mem, double now, double sw, double sh, IMem
     tickHud(mem, writer);
     tickShare(mem, now, writer);
     joins_.tick(mem, s_.online.session, s_.online.joinNotice && s_.tools.enabled && online_.playerMatch(), now);
+    mods_.tick(mem, s_.online.session, s_.online.match, s_.online.roomMods && s_.tools.enabled && s_.online.configured(), now, roomNet_, share_.connected() ? online_.link().other : 0);
+    joins_.mark([&](uint64_t id) { return mods_.has(id); });
     tickColors(mem, writer);
     tickOnlineBgm(now);
     tickKeepBgm();
@@ -546,6 +548,11 @@ UiWindow Controller::panelWindow() const {
             if (share_.connected()) stat(tr("共有"), tr("相手も同じ mod です"), Tone::Good, peerColorText());
             if (delay_.failed()) stat(tr("入力遅延"), "3 F", Tone::Warn, tr("そろわなかったので 3F"));
             else if (delay_.agreed()) stat(tr("入力遅延"), std::to_string(delayFrames(delay_.locked() && delay_.current() ? delay_.current() : delay_.agreed())) + " F", Tone::Good, tr("2 人とも同じ"));
+        }
+        else if (mods_.inRoom() && mods_.others()) {
+            const int n = static_cast<int>(mods_.names().size());
+            stat(tr("同じ mod の人"), trf("{0} / {1} 人", n, mods_.others()), n ? Tone::Good : Tone::Dim, tr("自分を除く"));
+            for (auto& name : mods_.names()) note("・" + (name.empty() ? std::string(tr("（名前が分かりません）")) : name), Tone::Good);
         }
         else if (!online_.loaded() && s_.online.configured()) note(tr("オンラインに入ると、段位・カラーと回線が出ます"));
     }

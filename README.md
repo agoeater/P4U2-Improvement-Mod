@@ -30,9 +30,10 @@ game folder. It draws extra information and menus on top of the game.
 | Skip the versus screen automatically, when both players have the mod and turned this on | Two-player Player Match rooms (off by default) |
 | Input delay from 0 to 6 frames instead of the game's fixed 3, when both players have the mod and picked a value | Two-player Player Match rooms (game default at first) |
 | "Rematch?" on the results screen: if both say yes, the mod goes through the room and character select for you | Two-player Player Match rooms (off by default) |
+| See who in the room has the same mod (they can also see that you have it) | Player Match rooms |
 | A short notice when someone joins the room during your match, with their name and ping | Player Match |
 | Jukebox: change the music, or add your own files | Offline modes and menus; "Match music" for online matches |
-| Custom palettes: edit colors in-game, export and load `.p4pl` files | Offline modes and online matches |
+| Custom palettes: edit colors in-game, export and load `.p4pl` files. Cut-ins (supers, Awakening, Instant Kill) use the same colors | Offline modes and online matches |
 | History of your online grade, network color and PSR, plus ping and rollback | Online and menus |
 
 Hitboxes, frame data and the training tools are **turned off online**. Online, the mod changes the colors you see and the
@@ -40,7 +41,8 @@ music you hear. Three more things work only in Player Match rooms with just two 
 them on: the versus screen skip, the input delay and rematches. None of them work in ranked matches.
 
 With an opponent who has the same mod, it also exchanges colors and the chosen in-game song. You can turn that off
-(`TAB` > "Sharing").
+(`TAB` > "Sharing"). In Player Match rooms, it sends a tiny "I have this mod" message to everyone in the room, so that people
+with the mod can see each other. You can turn that off too (`TAB` > "Mod users").
 
 The menus are available in English, Japanese, Simplified Chinese, Korean, Portuguese and Spanish.
 
@@ -81,6 +83,7 @@ To make the release zips, run `powershell -ExecutionPolicy Bypass -File tools\pa
 ## Palettes
 
 - Put `.p4pl` files in `p4u2im_palettes\<character>\` inside the game folder, then pick one with `TAB` > Color > "Palette".
+- Cut-ins are painted while a match loads. If you change colors during a match, they follow the next time a match loads.
 - To make one, change the colors on the same screen and choose "Export". You get one file you can share.
 - A `.p4pl` file is always 8,344 bytes: a short header, a name, a creator, a note, and eight tables of 256 colors
   (character, Persona and six effects). The exact layout is at the top of
@@ -93,6 +96,8 @@ To make the release zips, run `powershell -ExecutionPolicy Bypass -File tools\pa
 The core logic is covered by automated tests that run against fake game memory (`tests/test_core.cpp`). That does not
 prove that everything works in the real game. These parts still need testing there:
 
+- Showing who in the room has the same mod
+- Your opponent's shared colors on their cut-ins in online matches (offline cut-ins have been tested)
 - Exchanging songs between two players
 - Restarting the game from the menu
 - Starting training from the title screen or main menu as 2P (starting as 1P has been tested)

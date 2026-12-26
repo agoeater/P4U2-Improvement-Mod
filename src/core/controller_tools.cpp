@@ -383,6 +383,9 @@ std::vector<Controller::ToolRow> Controller::toolRows() const {
         delayRow.note = tr("目安: ping 60ms ごとに 1F");
         field(Tool::Rematch, tr("再戦"), s_.online.rematch ? tr("試合のあとに選ぶ") : tr("使わない"), true, share_.peerRematch() ? tr("相手もオンです") : tr("2 人ともオンのとき")).tone = s_.online.rematch ? Tone::Good : Tone::Dim;
         field(Tool::JoinNotice, tr("入室のお知らせ"), s_.online.joinNotice ? tr("出す") : tr("出さない"), true, tr("プレマの対戦中")).tone = s_.online.joinNotice ? Tone::Good : Tone::Dim;
+        const std::string mods = roomModNames();
+        field(Tool::RoomMods, tr("同じ mod の人"), s_.online.roomMods ? tr("出す") : tr("出さない"), true,
+              !mods.empty() ? mods : mods_.inRoom() && mods_.others() ? tr("この部屋にはいません") : tr("プレマの部屋で")).tone = s_.online.roomMods ? Tone::Good : Tone::Dim;
         if (bgmUsable_) {
             const auto list = onlineSongs();
             const auto it = std::find(list.begin(), list.end(), onlineSong());
@@ -626,6 +629,10 @@ void Controller::toolAct(Tool id, int dir, const IMemory& mem, IMemoryWriter* wr
         case Tool::JoinNotice:
             s_.online.joinNotice = !s_.online.joinNotice;
             pendingToolIni_.push_back({"online", "join_notice", s_.online.joinNotice ? "true" : "false"});
+            break;
+        case Tool::RoomMods:
+            s_.online.roomMods = !s_.online.roomMods;
+            pendingToolIni_.push_back({"online", "room_mods", s_.online.roomMods ? "true" : "false"});
             break;
         case Tool::OnlineBgm: {
             const auto list = onlineSongs();

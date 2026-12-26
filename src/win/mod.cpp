@@ -5,7 +5,9 @@
 #include <shellapi.h>
 
 #include <algorithm>
+#include <atomic>
 #include <cstdio>
+#include <cstring>
 #include <filesystem>
 #include <fstream>
 #include <sstream>
@@ -70,12 +72,17 @@ struct Mod::Impl {
     bool gamePadTried = false, threadLogged = false;
     int padRepeat = 0;
     int skippedLogged = 0, onlineSkipLogged = 0, delayRoundLogged = 0, joinLogged = 0, rematchLogged = 0;
+    int roomModsLogged = 0;
+    std::atomic<DWORD> drawThread{0};  // 描画のスレッド
+    std::atomic<bool> cutinSkipLogged{false};
+    std::string cutinNote;
+    int cutins = 0, cutinsMade = 0;  // 今の読み込みで来たカットイン用の色の表と、そのうち自作カラーにした数
     bool delayFailLogged = false;
     std::string sceneMsg;
     float uiScale = 1.0f;
     UiTheme theme;
     UiAnim anim;
-    SteamNet steam;
+    SteamNet steam, roomNet{kRoomChannel};
     float coverShown = 0;      // 「再戦」の画面の出方（0〜1）
     std::string coverText;
     int coverStage = 0;
@@ -98,6 +105,14 @@ struct Mod::Impl {
     std::string colorText;      // p4u2im_colors.ini の中身
     double colorAt = 0;         // 色を最後に変えたとき
     bool colorPending = false;
+
+    // メニューの絵とゲームの元の色を読む。ファイルがまだ無ければ false
+    bool loadPreview() {
+        if (previewTried) return true;
+        std::string bytes = readFileUtf8(dir + L"\\p4u2im_preview.dat", &previewTried);
+        if (previewTried && !preview.load(std::move(bytes))) Log::line(tr("p4u2im_preview.dat の中身がおかしいので、メニューに絵は出ません"));
+        return previewTried;
+    }
 
     double now() {
         LARGE_INTEGER t;
@@ -141,6 +156,7 @@ struct Mod::Impl {
         if (!hasColors) colorText = "; " + std::string(tr("カラー編集で作った色。1 行が「キャラ番号.カラー番号.body（体）/ persona（ペルソナ）」の調整です")) + "\n[colors]\n[files]\n";
         ctl->loadColors(colorText);
         ctl->setShareTransport(&steam);
+        ctl->setRoomTransport(&roomNet);
         ctl->setNameOf([this](uint64_t id) { return steam.nameOf(id); });
         ctl->setPaletteSource([this](int c, int col, bool persona, PaletteColors& p) { return preview.palette(c, col, persona, p); });
         if (enabled && !blocked && settings.color.configured()) {
@@ -153,7 +169,7 @@ struct Mod::Impl {
         colorPending = false;
         bool hasLog = false;
         ctl->online().loadLog(readFileUtf8(dir + L"\\p4u2im_rank.csv", &hasLog));
-        skippedLogged = onlineSkipLogged = delayRoundLogged = joinLogged = rematchLogged = 0;
+        skippedLogged = onlineSkipLogged = delayRoundLogged = joinLogged = rematchLogged = roomModsLogged = 0;
         delayFailLogged = false;
         sceneMsg.clear();
 
@@ -345,6 +361,10 @@ struct Mod::Impl {
         if (const int n = ctl->joins().joined(); n != joinLogged) {  // 名前は書かない
             if (n > joinLogged) Log::line(tr("対戦中に、部屋へ誰かが入ってきました"));
             joinLogged = n;
+        }
+        if (const int n = ctl->roomMods().found(); n != roomModsLogged) {  // 名前は書かない
+            if (n > roomModsLogged) Log::line(tr("部屋で、同じ mod を入れている人を見つけました"));
+            roomModsLogged = n;
         }
         if (dl.failed() != delayFailLogged) {
             delayFailLogged = dl.failed();
@@ -564,12 +584,9 @@ struct Mod::Impl {
         }
         auto win = open == 5 ? ctl->rematch().window() : open == 4 ? ctl->updateWindow() : open == 1 ? ctl->scene().menuWindow() : open == 2 ? ctl->menuWindow() : ctl->toolsWindow();
         const bool pic = win.preview.chara >= 0;
-        if (pic && !previewTried) {
-            bool ok = false;
-            std::string bytes = readFileUtf8(dir + L"\\p4u2im_preview.dat", &ok);
-            previewTried = ok || ctl->perm().sound;  // 作るにはゲームの読み込みを使うので、オンラインの対戦中は始めない
-            if (!ok && previewTried) previewMaker.start(dir + L"\\p4u2im_preview.dat");
-            else if (ok && !preview.load(std::move(bytes))) Log::line(tr("p4u2im_preview.dat の中身がおかしいので、メニューに絵は出ません"));
+        if (pic && !loadPreview() && ctl->perm().sound) {  // 作るにはゲームの読み込みを使うので、オンラインの対戦中は始めない
+            previewTried = true;
+            previewMaker.start(dir + L"\\p4u2im_preview.dat");
         }
         if (pic && previewMaker.busy()) win.caption = tr("絵を準備しています（最初の 1 回だけ）…");
         win.preview.stamp = ctl->colorStamp();
@@ -632,8 +649,35 @@ void Mod::onDeviceLost() { d_->overlay.lost(); }
 
 void Mod::onDeviceReset(IDirect3DDevice9* dev) { d_->overlay.setDevice(dev); }
 
+void Mod::onCutinPalette(IDirect3DTexture9* tex) {
+    auto& d = *d_;
+    if (!d.enabled || d.blocked || !d.ctl) return;
+    auto skip = [&](int why) {  // 想定と違うときは触らず、理由を 1 回だけ記録に残す
+        if (!d.cutinSkipLogged.exchange(true)) Log::line(trf("カットインの色の表が想定と違うので、そのままにします（{0}）", why));
+    };
+    if (d.drawThread != GetCurrentThreadId()) return skip(1);
+    D3DSURFACE_DESC desc{};
+    D3DLOCKED_RECT at{};
+    if (FAILED(tex->GetLevelDesc(0, &desc)) || desc.Width != 256 || desc.Format != D3DFMT_A8R8G8B8) return skip(2);
+    if (FAILED(tex->LockRect(0, &at, nullptr, 0))) return skip(3);
+    d.loadPreview();
+    PaletteColors c;
+    std::memcpy(c.data(), at.pBits, sizeof c);
+    if (!d.cutins) d.cutinNote = d.ctl->cutinNote(d.mem);
+    if (d.ctl->recolorCutin(d.mem, d.cutins++, c)) {
+        std::memcpy(at.pBits, c.data(), sizeof c);
+        ++d.cutinsMade;
+    }
+    tex->UnlockRect(0);
+}
+
 void Mod::onPresent(IDirect3DDevice9* dev) {
     auto& d = *d_;
+    d.drawThread = GetCurrentThreadId();
+    if (d.cutins) {  // 色の表は 1 回の読み込みで、同じフレームのうちに全部来る
+        Log::line(trf("カットインの色の表 {0} 枚のうち {1} 枚を、自作カラーにしました", d.cutins, d.cutinsMade) + " [" + d.cutinNote + "]");
+        d.cutins = d.cutinsMade = 0;
+    }
     if (!d.enabled || !d.ctl) return;
     if (dev != d.device) { d.device = dev; d.overlay.setDevice(dev); }
 

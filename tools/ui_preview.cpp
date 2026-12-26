@@ -256,9 +256,24 @@ int wmain(int argc, wchar_t** argv) {
     for (int i = 0; i < 15; ++i) dm.handle(MenuKey::Down, dc, on);
     shot(L"dummy_burst.bmp", [&](int w, int h) { common(w, h); UiAnim a; a.shown = 1; drawMenu(o, dm.window(dc, on), w, h, s, theme, a, 0.1f); });
     shot(L"online_battle.bmp", [&](int w, int h) { drawPanel(o, oc.panelWindow(), 10 * s, 10 * s, s, theme); drawNetGraph(o, oc.net(), w, h, s); });
+    shot(L"room_mods.bmp", [&](int, int) {
+        UiWindow q;
+        q.title = "P4U2 Improvement Mod";
+        q.caption = categoryName(ModeCategory::Unknown);
+        UiRow r;
+        r.label = tr("同じ mod の人"); r.value = trf("{0} / {1} 人", 3, 5); r.sub = tr("自分を除く"); r.tone = UiRow::Tone::Good;
+        q.rows.push_back(r);
+        for (std::string name : {std::string("Player123"), std::string("\xE7\x95\xAA\xE9\x95\xB7"), std::string(tr("（名前が分かりません）"))}) {
+            UiRow t;
+            t.kind = UiRow::Kind::Text; t.label = "・" + name; t.tone = UiRow::Tone::Good;
+            q.rows.push_back(t);
+        }
+        q.hints = {{"F1", tr("閉じる")}, {"TAB", tr("ツール")}};
+        drawPanel(o, q, 10 * s, 10 * s, s, theme);
+    });
     shot(L"join.bmp", [&](int w, int h) {
         drawNetGraph(o, oc.net(), w, h, s);
-        drawJoins(o, {{"Player123", 45, false, false, 0}, {"\xE7\x95\xAA\xE9\x95\xB7", -1, false, false, 0}, {"", 230, true, false, 0}}, 10, w, s, theme);
+        drawJoins(o, {{"Player123", 45, false, false, true, 0}, {"\xE7\x95\xAA\xE9\x95\xB7", -1, false, false, false, 0}, {"", 230, true, false, false, 0}}, 10, w, s, theme);
     });
     {   // 再戦（部屋に 2 人いる偽のメモリ）
         constexpr uint64_t R = 0x150000000ull, Q = 0x151000000ull;
