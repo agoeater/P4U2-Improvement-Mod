@@ -150,6 +150,7 @@ GameLayout GameLayout::fromIni(const Ini& ini, std::vector<std::string>* w) {
     C.points = fieldFrom(ini, "combo", "points", w);
     C.rate = addrFrom(ini, "combo", "rate_table", w);
     C.stun = addrFrom(ini, "combo", "stun_table", w);
+    C.charRate = fieldFrom(ini, "combo", "char_rate", w);
     C.entries = std::clamp(static_cast<int>(ini.getInt("combo", "entries", 39)), 1, 256);
     C.step = std::max(1, static_cast<int>(ini.getInt("combo", "step", 100)));
 
@@ -280,6 +281,7 @@ PlayerState GameReader::readPlayer(const IMemory& mem, const AddrExpr& where, bo
     if (anyOf(P.invulnPoint, mem, *base)) ps.frame.invulnerable |= kInvPoint;
     ps.snap.inv = ps.frame.invulnerable;
     ps.combo = readCombo(mem, *base);
+    if (auto r = L_.combo.charRate.read(mem, *base); r && *r >= 1 && *r <= 200) ps.comboRate = static_cast<int>(*r);
     if (readBoxes && L_.boxes.configured) {
         auto hurt = readBoxList(mem, *base, L_.boxes.hurtPtr, L_.boxes.hurtCount, BoxKind::Hurt);
         auto hit = readBoxList(mem, *base, L_.boxes.hitPtr, L_.boxes.hitCount, BoxKind::Hit);

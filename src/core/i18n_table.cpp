@@ -119,6 +119,8 @@ const TrRow kTrTable[] = {
     {{"{0} / のけぞりなし（つながらない）", "{0} / no hitstun (won't combo)", "{0} / 无受创硬直（连不上）", "{0} / 경직 없음(이어지지 않음)", "{0} / sem hitstun (não conecta)", "{0} / sin hitstun (no conecta)"}},
     {{"{0} / のけぞり -{1}F", "{0} / hitstun -{1}F", "{0} / 受创硬直 -{1}F", "{0} / 피격 경직 -{1}F", "{0} / hitstun -{1}F", "{0} / hitstun -{1}F"}},
     {{"コンボ補正", "Scaling", "连招修正", "콤보 보정", "Redução", "Reducción"}},
+    {{"× コンボレート {0}%", "× combo rate {0}%", "× 连段倍率 {0}%", "× 콤보 레이트 {0}%", "× taxa de combo {0}%", "× tasa de combo {0}%"}},
+    {{"コンボレート 1P {0}% / 2P {1}%", "Combo rate 1P {0}% / 2P {1}%", "连段倍率 1P {0}% / 2P {1}%", "콤보 레이트 1P {0}% / 2P {1}%", "Taxa de combo 1P {0}% / 2P {1}%", "Tasa de combo 1P {0}% / 2P {1}%"}},
     {{"位置合わせ", "Alignment", "位置校准", "위치 맞추기", "Alinhamento", "Ajuste"}},
     {{"倍率 {0}", "Scale {0}", "倍率 {0}", "배율 {0}", "Escala {0}", "Escala {0}"}},
     {{"ずれ X {0} Y {1} / データの向き {2} / 縦向き {3}", "Offset X {0} Y {1} / data faces {2} / vertical {3}", "偏移 X {0} Y {1} / 数据朝向 {2} / 纵向 {3}", "어긋남 X {0} Y {1} / 데이터 방향 {2} / 세로 방향 {3}", "Desvio X {0} Y {1} / dados voltados: {2} / vertical: {3}", "Desvío X {0} Y {1} / datos hacia: {2} / vertical: {3}"}},

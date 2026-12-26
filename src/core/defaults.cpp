@@ -73,6 +73,7 @@ throw_range = 0x65C:i32
 points = 0x4DC4:i32
 rate_table = $main+0x7AF6F0
 stun_table = $main+0x7AF970
+char_rate = 0x496D:u8
 entries = 39
 step = 100
 [color]

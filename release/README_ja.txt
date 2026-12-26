@@ -1,4 +1,4 @@
-﻿P4U2 Improvement Mod  v15
+﻿P4U2 Improvement Mod  v16
 Steam 版「ペルソナ4 ジ・アルティマックス ウルトラスープレックスホールド」用（非公式）
 
 ■ はじめに読んでください

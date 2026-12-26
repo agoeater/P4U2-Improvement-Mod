@@ -507,9 +507,13 @@ UiWindow Controller::panelWindow() const {
         if (view_.damage && reader_.layout().players.hp.valid) {
             stat(tr("ダメージ"), std::to_string(damage_.comboDamage()), damage_.comboDamage() > 0 ? Tone::Accent : Tone::Normal,
                  trf("{0} ヒット / 前回 {1} / 一撃 {2} / 最大 {3}", damage_.hitsInCombo(), damage_.lastComboDamage(), damage_.lastHitDamage(), damage_.bestComboDamage()));
+            const auto &r1 = frame_.players[0].comboRate, &r2 = frame_.players[1].comboRate;
+            if (!combo_ && r1 && r2) stat(tr("コンボ補正"), "--", Tone::Dim, trf("コンボレート 1P {0}% / 2P {1}%", *r1, *r2));
             if (combo_) {
                 const bool now = frame_.players[comboTaker_].frame.hitstun;
                 std::string sub = now ? tr("次の攻撃のダメージ") : tr("直前のコンボの最後");
+                // 攻撃している側の固有値。補正率とは別に掛かるので、掛け算の形で並べる
+                if (const auto& own = frame_.players[1 - comboTaker_].comboRate) sub = trf("× コンボレート {0}%", *own) + (now ? "" : " / " + sub);
                 if (combo_->stun >= 1000) sub = trf("{0} / のけぞりなし（つながらない）", sub);
                 else if (combo_->stun > 0) sub = trf("{0} / のけぞり -{1}F", sub, combo_->stun);
                 stat(tr("コンボ補正"), std::to_string(combo_->rate) + "%", now ? Tone::Accent : Tone::Normal, sub);

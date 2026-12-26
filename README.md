@@ -19,7 +19,7 @@ game folder. It draws extra information and menus on top of the game.
 
 | Feature | Where it works |
 |---|---|
-| Hitboxes, frame meter, frame advantage, damage and combo scaling | Training, replays, offline versus |
+| Hitboxes, frame meter, frame advantage, damage and combo scaling (with each character's combo rate) | Training, replays, offline versus |
 | Change character, color, Persona, glasses, stage and music without leaving the mode | Training |
 | Dummy actions on wake-up, after blocking and after being hit, plus Burst during hitstun | Training |
 | Pause and frame step, save states (4), saving and editing dummy recordings | Training (pause and frame step also in replays) |

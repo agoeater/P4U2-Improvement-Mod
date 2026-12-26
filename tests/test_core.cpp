@@ -929,6 +929,33 @@ step = 100
     CHECK(c.frame().players[1].combo && c.frame().players[1].combo->rate == 100);
 }
 
+TEST(integration_combo_char_rate) {
+    FakeGame g;
+    std::vector<std::string> warn;
+    Ini ini = Ini::parse(g.ini + "\n[combo]\npoints = 0x78:i32\nrate_table = $main+0x4000\nstun_table = $main+0x4100\nentries = 2\nstep = 100\nchar_rate = 0x7D:u8\n");
+    auto layout = GameLayout::fromIni(ini, &warn);
+    auto st = Settings::fromIni(ini, &warn);
+    CHECK(warn.empty() && layout.combo.charRate.valid);
+    for (uint64_t p : {FakeGame::P1, FakeGame::P2}) { g.m.set<int32_t>(p + 0x78, 0); g.m.set<int32_t>(p + 0x7C, 0); }
+    g.m.set<uint8_t>(FakeGame::P1 + 0x7D, 70);
+    g.m.set<uint8_t>(FakeGame::P2 + 0x7D, 65);
+    for (int i = 0; i < 2; ++i) { g.m.set<int32_t>(FakeGame::MAIN + 0x4000 + i * 4, i ? 92 : 100); g.m.set<int32_t>(FakeGame::MAIN + 0x4100 + i * 4, 0); }
+    Controller c(st, layout);
+    double t = 0;
+    auto run = [&] { t += 1.0 / 60; c.tick(g.m, t, 1920, 1080); };
+    auto has = [&](const char* s) { std::string all; for (auto& l : c.panelLines()) all += l + "\n"; return all.find(s) != std::string::npos; };
+    for (int i = 0; i < 5; ++i) run();
+    CHECK(has("コンボレート 1P 70% / 2P 65%"));  // コンボの前は両方のキャラ
+    g.m.set<int32_t>(FakeGame::P2 + 0x24, 1); g.m.set<uint32_t>(FakeGame::P2 + 0x20, 0); g.m.set<int32_t>(FakeGame::P2 + 0x78, 100); run();
+    CHECK(has("コンボ補正: 92%") && has("× コンボレート 70%") && !has("65%"));  // 2P が食らっている → 1P の値
+    g.m.set<int32_t>(FakeGame::P2 + 0x24, 0); g.m.set<uint32_t>(FakeGame::P2 + 0x20, 1); run();
+    CHECK(has("× コンボレート 70% / 直前のコンボの最後"));
+    g.m.set<int32_t>(FakeGame::P1 + 0x24, 1); g.m.set<uint32_t>(FakeGame::P1 + 0x20, 0); run();
+    CHECK(has("× コンボレート 65%") && !has("70%"));  // 逆なら 2P の値
+    g.m.set<uint8_t>(FakeGame::P2 + 0x7D, 0); run();
+    CHECK(!has("コンボレート") && has("コンボ補正") && has("次の攻撃のダメージ"));  // 読めない・変な値なら前と同じ表示
+}
+
 TEST(integration_calibration) {
     FakeGame g;
     Controller c = makeController(g, nullptr);

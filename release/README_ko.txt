@@ -1,4 +1,4 @@
-﻿P4U2 Improvement Mod  v15
+﻿P4U2 Improvement Mod  v16
 Steam판 「페르소나4 디 얼티맥스 울트라 수플렉스 홀드」(Persona 4 Arena Ultimax)용 (비공식)
 
 ■ 먼저 읽어 주세요

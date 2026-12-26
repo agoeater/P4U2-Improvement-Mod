@@ -1,4 +1,4 @@
-﻿P4U2 Improvement Mod  v15
+﻿P4U2 Improvement Mod  v16
 Para a versão Steam de Persona 4 Arena Ultimax (não oficial)
 
 == Leia antes de usar ==

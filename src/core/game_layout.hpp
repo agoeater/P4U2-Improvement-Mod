@@ -65,6 +65,7 @@ struct PushLayout {
 struct ComboLayout {
     FieldSpec points;       // 食らっている側の補正の累積
     AddrExpr rate, stun;    // 補正率（%）・のけぞりが短くなるフレーム数の表（i32 が entries 個）
+    FieldSpec charRate;     // 攻撃する側のキャラ固有のコンボレート（%。コンボの 2 発目から掛かる）
     int entries = 39;
     int step = 100;         // 累積をこれで割って表を引く
     bool configured() const { return points.valid && rate.valid; }
@@ -112,6 +113,7 @@ struct PlayerState {
     PlayerFrame frame;
     bool frameFlagsKnown = false;  // actionable を読めたか
     std::optional<ComboInfo> combo;
+    std::optional<int> comboRate;  // このキャラが攻撃するときのコンボレート（%）
 };
 
 struct GameFrame {

@@ -1,4 +1,4 @@
-﻿P4U2 Improvement Mod  v15
+﻿P4U2 Improvement Mod  v16
 适用于 Steam 版《女神异闻录4 无敌究极背桥摔》（Persona 4 Arena Ultimax）（非官方）
 
 ■ 使用前请阅读

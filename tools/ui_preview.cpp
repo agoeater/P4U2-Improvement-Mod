@@ -118,6 +118,7 @@ int wmain(int argc, wchar_t** argv) {
     auto stat = [&](const char* l, const char* v, const char* sub, UiRow::Tone t) { UiRow r; r.label = l; r.value = v; r.sub = sub; r.tone = t; p.rows.push_back(r); };
     stat(tr("フレーム差"), "+3", trf("発生 {0} / 持続 {1} / 硬直 {2}", 7, 3, 14).c_str(), UiRow::Tone::Good);
     stat(tr("ダメージ"), "3120", trf("{0} ヒット / 前回 {1} / 一撃 {2} / 最大 {3}", 8, 2450, 640, 5210).c_str(), UiRow::Tone::Accent);
+    stat(tr("コンボ補正"), "76%", trf("{0} / のけぞり -{1}F", trf("× コンボレート {0}%", 60) + " / " + tr("直前のコンボの最後"), 12).c_str(), UiRow::Tone::Accent);
     UiRow msg; msg.kind = UiRow::Kind::Text; msg.label = trf("状態 {0} に保存しました", 1); msg.tone = UiRow::Tone::Accent;
     p.rows.push_back(msg);
     p.hints = {{"F1", tr("閉じる")}, {"F2", tr("判定"), true}, {"F3", tr("フレーム"), true}, {"F5", tr("ダメージ"), true, false}, {"F11", tr("ダミー"), true, false}, {"HOME", tr("キャラ変更")}, {"TAB", tr("ツール")}};
