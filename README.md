@@ -91,7 +91,7 @@ prove that everything works in the real game. These parts still need testing the
 - Restarting the game from the menu
 - Starting training from the main menu as 2P (starting as 1P has been tested)
 - Skipping the versus screen in a match between two players with the mod
-- Drawing on ultrawide (21:9) and 16:10 monitors: tested only with generated pictures
+- Drawing on 16:10 monitors: tested only with generated pictures (21:9 has been confirmed)
 
 The addresses are for Steam build ID 9549348. On any other version the mod shows a message and turns itself off.
 
