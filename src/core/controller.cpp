@@ -45,7 +45,14 @@ Settings Settings::fromIni(const Ini& ini, std::vector<std::string>* w) {
     p.boxYDown = ini.getBool("hitbox", "box_y_down", false);
     p.flipWhenFacingLeft = ini.getBool("hitbox", "flip_when_facing_left", true);
     p.boxesFaceLeft = ini.getBool("hitbox", "boxes_face_left", false);
-    s.showPush = ini.getBool("hitbox", "show_push", true);
+    auto& bf = s.boxes;
+    bf.hurt = ini.getBool("hitbox", "show_hurt", true);
+    bf.hit = ini.getBool("hitbox", "show_hit", true);
+    bf.push = ini.getBool("hitbox", "show_push", true);
+    bf.throwRange = ini.getBool("hitbox", "show_throw", bf.push);  // v18 までは show_push が両方の設定だった
+    bf.origin = ini.getBool("hitbox", "show_origin", true);
+    bf.side[0] = ini.getBool("hitbox", "show_1p", true);
+    bf.side[1] = ini.getBool("hitbox", "show_2p", true);
     p.cameraYFollows = ini.getBool("hitbox", "camera_y_follows", true);
 
     s.colors.hurt = colorFrom(ini, "hurt_fill", s.colors.hurt);
@@ -62,6 +69,8 @@ Settings Settings::fromIni(const Ini& ini, std::vector<std::string>* w) {
     s.colors.pushInv = colorFrom(ini, "push_invuln_edge", s.colors.pushInv);
     s.colors.throwFill = colorFrom(ini, "throw_fill", s.colors.throwFill);
     s.colors.throwEdge = colorFrom(ini, "throw_edge", s.colors.throwEdge);
+    s.colors.line = static_cast<int>(std::clamp<int64_t>(ini.getInt("hitbox", "line", s.colors.line), 1, 10));
+    s.colors.fill = static_cast<int>(std::clamp<int64_t>(ini.getInt("hitbox", "fill", s.colors.fill), 0, 200));
 
     s.netHz = ini.getDouble("net", "sample_hz", 10);
     if (s.netHz <= 0 || s.netHz > 60) s.netHz = 10;
@@ -84,7 +93,7 @@ Settings Settings::fromIni(const Ini& ini, std::vector<std::string>* w) {
 
 Controller::Controller(Settings s, GameLayout layout)
     : s_(std::move(s)), reader_(std::move(layout)), gate_(s_.gate),
-      net_(s_.netHistorySec), online_(s_.online), flow_(s_.online), meter_(120), scene_(s_.scene), dummyOn_(s_.dummy.startOn) { view_.push = s_.showPush; view_.netGraph = s_.online.graph; }
+      net_(s_.netHistorySec), online_(s_.online), flow_(s_.online), meter_(120), scene_(s_.scene), dummyOn_(s_.dummy.startOn) { view_.netGraph = s_.online.graph; }
 
 void Controller::tick(const IMemory& mem, double now, double sw, double sh, IMemoryWriter* writer) {
     // 1) 判定は読まずに、モードや戦績などだけ読む
@@ -168,15 +177,15 @@ void Controller::tick(const IMemory& mem, double now, double sw, double sh, IMem
             float ox, oy;
             projectPoint(frame_.players[p].snap.posX * s_.proj.posScale,
                          frame_.players[p].snap.posY * s_.proj.posScale, *frame_.camera, s_.proj, sw, sh, &ox, &oy);
-            origins_.push_back({ox, oy});
+            if (s_.boxes.origin && s_.boxes.side[p]) origins_.push_back({ox, oy});
         }
         for (auto& e : frame_.entities) {
-            auto r = projectBoxes(e, 2, *frame_.camera, s_.proj, sw, sh);
+            auto r = projectBoxes(e, e.owner, *frame_.camera, s_.proj, sw, sh);
             rects_.insert(rects_.end(), r.begin(), r.end());
         }
-        if (!view_.push)
-            rects_.erase(std::remove_if(rects_.begin(), rects_.end(), [](const ScreenRect& r) { return r.kind == BoxKind::Push || r.kind == BoxKind::Throw; }), rects_.end());
+        rects_.erase(std::remove_if(rects_.begin(), rects_.end(), [&](const ScreenRect& r) { return !s_.boxes.shows(r); }), rects_.end());
         rects_ = clipToScreen(rects_, sw, sh);
+        layerBoxes(rects_);
     }
 }
 
@@ -357,9 +366,9 @@ void Controller::toggleCharMenu(const IMemory& mem) {
 
 void Controller::switchMenu(const IMemory& mem) {
     if (updateOpen_) return;
-    if (toolsOpen_ && (editor_.open() || padPage_ || colorPage_)) {  // 下のページからは、ツールの画面に戻る
+    if (toolsOpen_ && (editor_.open() || padPage_ || colorPage_ || hitPage_)) {  // 下のページからは、ツールの画面に戻る
         editor_.cancel();
-        padPage_ = false;
+        padPage_ = colorPage_ = hitPage_ = false;
         padAssign_ = -1;
         return;
     }

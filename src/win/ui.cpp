@@ -289,6 +289,35 @@ void drawMenu(Overlay& o, const UiWindow& w, int sw, int sh, float s, const UiTh
     o.setAlpha(1.f);
 }
 
+void drawHitboxes(Overlay& o, const std::vector<ScreenRect>& rects, const std::vector<std::pair<float, float>>& origins, const Colors& col, float s) {
+    auto pick = [&](const ScreenRect& r) -> std::pair<uint32_t, uint32_t> {
+        switch (r.kind) {
+            case BoxKind::Hit: return {col.hit, col.hitEdge};
+            case BoxKind::Push: return {col.push, r.inv & (kInvAll | kInvThrow) ? col.pushInv : col.pushEdge};
+            case BoxKind::Throw: return {col.throwFill, col.throwEdge};
+            default: break;
+        }
+        if (r.inv & kInvAll) return {col.invuln, col.invulnEdge};
+        if (r.inv & kInvPoint) return {col.point, col.pointEdge};
+        return {col.hurt, col.hurtEdge};
+    };
+    for (auto& r : rects)
+        if (const auto c = scaleAlpha(pick(r).first, col.fill); c >> 24) o.fill(r.left, r.top, r.right, r.bottom, c);
+    const float line = std::max(1.f, std::round(static_cast<float>(col.line) * s));
+    for (auto& r : rects) {
+        const float n = std::max(1.f, std::min(line, std::floor(std::min(r.right - r.left, r.bottom - r.top) / 2)));  // 小さい判定が枠だけにならないように
+        const auto c = pick(r).second;
+        o.fill(r.left, r.top, r.right, r.top + n, c);
+        o.fill(r.left, r.bottom - n, r.right, r.bottom, c);
+        o.fill(r.left, r.top + n, r.left + n, r.bottom - n, c);
+        o.fill(r.right - n, r.top + n, r.right, r.bottom - n, c);
+    }
+    for (auto& p : origins) {
+        o.fill(p.first - 6 * s, p.second - 1, p.first + 6 * s, p.second + 1, col.origin);
+        o.fill(p.first - 1, p.second - 6 * s, p.first + 1, p.second + 6 * s, col.origin);
+    }
+}
+
 void drawPanel(Overlay& o, const UiWindow& w, float x, float y, float s, const UiTheme& th) {
     const float titleH = 32 * s, rowH = 25 * s, pad = 12 * s, px = 16 * s, subPx = 14 * s, maxW = 900 * s;
     float labelW = 92 * s;  // 見出しの幅。長い言語では広げる

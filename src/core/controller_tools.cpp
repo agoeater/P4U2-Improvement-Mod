@@ -258,7 +258,7 @@ void Controller::requestRestart(const IMemory& mem, IMemoryWriter* writer) {
 }
 
 void Controller::closeTools() {
-    toolsOpen_ = padPage_ = colorPage_ = restartArmed_ = false;
+    toolsOpen_ = padPage_ = colorPage_ = hitPage_ = restartArmed_ = false;
     padAssign_ = -1;
     editor_.cancel();
 }
@@ -299,6 +299,30 @@ std::vector<Controller::ToolRow> Controller::toolRows() const {
         return out;
     }
     if (colorPage_) return colorRows();
+    if (hitPage_) {
+        const auto& b = s_.boxes;
+        const auto& c = s_.colors;
+        const bool on = view_.hitboxes;
+        onOff(Tool::HitAll, tr("判定の表示"), on);
+        out.back().row.sub = tr("全部まとめて");
+        auto kind = [&](Tool id, const char* label, bool v, uint32_t color) {
+            onOff(id, label, v, on);
+            out.back().row.swatches = {on && v ? color | 0xFF000000 : 0xFF3A3F4A};
+        };
+        section(tr("種類"));
+        kind(Tool::HitHurt, tr("喰らい判定"), b.hurt, c.hurtEdge);
+        kind(Tool::HitHit, tr("攻撃判定"), b.hit, c.hitEdge);
+        kind(Tool::HitPush, tr("押し合い判定"), b.push, c.pushEdge);
+        kind(Tool::HitThrow, tr("投げ間合い"), b.throwRange, c.throwEdge);
+        kind(Tool::HitOrigin, tr("足元の十字"), b.origin, c.origin);
+        section(tr("キャラ"));
+        onOff(Tool::HitSide1, "1P", b.side[0], on);
+        onOff(Tool::HitSide2, "2P", b.side[1], on);
+        section(tr("見た目"));
+        field(Tool::HitLine, tr("枠の太さ"), std::to_string(c.line), on);
+        field(Tool::HitFill, tr("塗りの濃さ"), std::to_string(c.fill) + "%", on);
+        return out;
+    }
     const bool training = perm_.trainingWrites, rec = training && s_.dummy.recordData.valid;
     if (s_.tools.pauseFlag.valid && perm_.overlay) {
         section(tr("時間"));
@@ -352,7 +376,8 @@ std::vector<Controller::ToolRow> Controller::toolRows() const {
     }
     section(tr("表示・そのほか"));
     if (perm_.overlay) {
-    field(Tool::ShowHit, tr("判定"), !view_.hitboxes ? tr("出さない") : view_.push ? tr("出す（押し合い・投げ間合いも）") : tr("出す（攻撃と喰らいだけ）"));
+    onOff(Tool::ShowHit, tr("判定"), view_.hitboxes);
+    out.back().row.sub = tr("決定で種類を選ぶ");
     onOff(Tool::ShowMeter, tr("フレーム"), view_.frameMeter);
     onOff(Tool::ShowDamage, tr("ダメージ"), view_.damage);
     if (s_.input.configured()) onOff(Tool::ShowInput, tr("入力の受付"), s_.input.show);
@@ -396,9 +421,9 @@ static std::vector<size_t> selectable(size_t n, const std::function<bool(size_t)
 UiWindow Controller::toolsWindow() const {
     if (editor_.open()) return editor_.window();
     UiWindow w;
-    w.title = padPage_ ? tr("ボタンの割り当て") : colorPage_ ? tr("カラー編集") : tr("ツール");
-    w.caption = !toolMsg_.empty() || padPage_ || colorPage_ ? toolMsg_ : "v" P4IM_VERSION;
-    w.atRight = colorPage_ && !padPage_ && !picking();
+    w.title = padPage_ ? tr("ボタンの割り当て") : colorPage_ ? tr("カラー編集") : hitPage_ ? tr("判定") : tr("ツール");
+    w.caption = !toolMsg_.empty() || padPage_ || colorPage_ || hitPage_ ? toolMsg_ : "v" P4IM_VERSION;
+    w.atRight = (colorPage_ && !padPage_ && !picking()) || hitPage_;  // キャラを見ながら変えられるように、右に寄せる
     if (colorPage_ && !padPage_ && picking()) {
         w.preview.chara = pickChara_;
         w.preview.color = pickColor_;
@@ -408,12 +433,13 @@ UiWindow Controller::toolsWindow() const {
     }
     auto rows = toolRows();
     const auto sel = selectable(rows.size(), [&](size_t i) { return rows[i].id != Tool::None; });
-    const int at = std::clamp(padPage_ ? padRow_ : colorPage_ ? colorRow_ : toolRow_, 0, static_cast<int>(sel.size()) - 1);
+    const int at = std::clamp(padPage_ ? padRow_ : colorPage_ ? colorRow_ : hitPage_ ? hitRow_ : toolRow_, 0, static_cast<int>(sel.size()) - 1);
     if (!sel.empty()) rows[sel[static_cast<size_t>(at)]].row.selected = true;
     for (auto& r : rows) w.rows.push_back(std::move(r.row));
     if (padAssign_ >= 0) w.hints = {{tr("ボタン"), tr("同時に押して離す")}, {"Backspace", tr("やめる")}};
     else if (padPage_) w.hints = {{"↑↓", tr("選ぶ")}, {"A / Enter", tr("登録する")}, {"←→", tr("消す")}, {"B / Backspace", tr("戻る")}};
     else if (colorPage_) w.hints = {{"↑↓", tr("選ぶ")}, {"←→", tr("変える")}, {tr("LB・RB / 7・9"), tr("大きく変える")}, {"B / Backspace", tr("戻る")}};
+    else if (hitPage_) w.hints = {{"↑↓", tr("選ぶ")}, {"←→", tr("変える")}, {"B / Backspace", tr("戻る")}};
     else {
         w.hints = {{"↑↓", tr("選ぶ")}, {"←→", tr("変える")}, {"A / Enter", tr("決定")}, {"B / Backspace", tr("閉じる")}};
         if (perm_.trainingWrites) w.hints.push_back({"SELECT", tr("キャラ・ステージへ")});
@@ -439,7 +465,7 @@ void Controller::onToolKey(MenuKey k, const IMemory& mem, IMemoryWriter* writer)
     const auto sel = selectable(rows.size(), [&](size_t i) { return rows[i].id != Tool::None; });
     const int n = static_cast<int>(sel.size());
     if (n == 0) return;
-    int& row = padPage_ ? padRow_ : colorPage_ ? colorRow_ : toolRow_;
+    int& row = padPage_ ? padRow_ : colorPage_ ? colorRow_ : hitPage_ ? hitRow_ : toolRow_;
     row = std::clamp(row, 0, n - 1);
     const Tool id = rows[sel[static_cast<size_t>(row)]].id;
     const bool enabled = rows[sel[static_cast<size_t>(row)]].row.enabled;
@@ -450,6 +476,7 @@ void Controller::onToolKey(MenuKey k, const IMemory& mem, IMemoryWriter* writer)
         case MenuKey::K0: case MenuKey::Backspace:
             if (padPage_) padPage_ = false;
             else if (colorPage_) colorPage_ = false;
+            else if (hitPage_) hitPage_ = false;
             else closeTools();
             break;
         case MenuKey::K4: case MenuKey::Left: if (enabled) toolAct(id, -1, mem, writer); break;
@@ -465,6 +492,7 @@ void Controller::toolAct(Tool id, int dir, const IMemory& mem, IMemoryWriter* wr
     const bool press = dir == 0;
     if (colorPage_) { colorAct(id, dir, mem); return; }
     auto cycle = [&](int v, int n) { return ((v + (press ? 1 : dir)) % n + n) % n; };
+    auto flip = [&](bool& v, const char* key) { v = !v; pendingToolIni_.push_back({"hitbox", key, v ? "true" : "false"}); };
     switch (id) {
         case Tool::Pause: setPaused(!paused_); break;
         case Tool::Step: if (press || dir == 1) stepOnce(); break;
@@ -505,16 +533,31 @@ void Controller::toolAct(Tool id, int dir, const IMemory& mem, IMemoryWriter* wr
             else writeSlot(mem, writer, mirrorFrames(*f), trf("メモリー{0} の左右を入れ替えました", recSlot_));
             break;
         }
-        case Tool::ShowHit: {  // 出さない → 攻撃と喰らい → 押し合いも
-            int v = (!view_.hitboxes ? 0 : view_.push ? 2 : 1) + (dir < 0 ? 2 : 1);
-            v %= 3;
-            view_.hitboxes = v > 0;
-            if (v > 0 && view_.push != (v == 2)) {
-                view_.push = v == 2;
-                pendingToolIni_.push_back({"hitbox", "show_push", view_.push ? "true" : "false"});
-            }
+        case Tool::ShowHit:  // 左右で入・切、決定で種類を選ぶ画面
+            if (press) { hitPage_ = true; hitRow_ = 0; toolMsg_.clear(); }
+            else view_.hitboxes = !view_.hitboxes;
+            break;
+        case Tool::HitAll: view_.hitboxes = !view_.hitboxes; break;
+        case Tool::HitHurt: flip(s_.boxes.hurt, "show_hurt"); break;
+        case Tool::HitHit: flip(s_.boxes.hit, "show_hit"); break;
+        case Tool::HitPush: {
+            const bool range = s_.boxes.throwRange;
+            flip(s_.boxes.push, "show_push");
+            pendingToolIni_.push_back({"hitbox", "show_throw", range ? "true" : "false"});  // 書いていないと show_push につられるので、一緒に残す
             break;
         }
+        case Tool::HitThrow: flip(s_.boxes.throwRange, "show_throw"); break;
+        case Tool::HitOrigin: flip(s_.boxes.origin, "show_origin"); break;
+        case Tool::HitSide1: flip(s_.boxes.side[0], "show_1p"); break;
+        case Tool::HitSide2: flip(s_.boxes.side[1], "show_2p"); break;
+        case Tool::HitLine:  // 決定では、端まで行ったら最初に戻る
+            s_.colors.line = press ? s_.colors.line % 10 + 1 : std::clamp(s_.colors.line + dir, 1, 10);
+            pendingToolIni_.push_back({"hitbox", "line", std::to_string(s_.colors.line)});
+            break;
+        case Tool::HitFill:
+            s_.colors.fill = press ? (s_.colors.fill / 20 * 20 + 20) % 220 : std::clamp((s_.colors.fill / 20 + dir) * 20, 0, 200);
+            pendingToolIni_.push_back({"hitbox", "fill", std::to_string(s_.colors.fill)});
+            break;
         case Tool::ShowMeter: view_.frameMeter = !view_.frameMeter; break;
         case Tool::ShowDamage: view_.damage = !view_.damage; break;
         case Tool::ShowInput:

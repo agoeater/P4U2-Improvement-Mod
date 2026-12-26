@@ -20,6 +20,7 @@ game folder. It draws extra information and menus on top of the game.
 | Feature | Where it works |
 |---|---|
 | Hitboxes, frame meter, frame advantage, damage and combo scaling (with each character's combo rate, Shadow type and Awakening) | Training, replays, offline versus |
+| Show or hide each kind of hitbox and each side (1P, 2P), and change the outline width and fill | Training, replays, offline versus |
 | Change character, color, Persona, glasses, stage and music without leaving the mode | Training |
 | Start training straight from the main menu, with the characters, stage, music and side (1P or 2P) you pick | Main menu, offline |
 | Dummy actions on wake-up, after blocking and after being hit, plus Burst during hitstun | Training |

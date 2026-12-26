@@ -40,6 +40,8 @@ These keys are not passed to the game (by default the game also uses TAB as STAR
 - Hitboxes, frame meter, frame advantage, damage and combo scaling (Training, replays, offline versus)
 - Change character, color, Persona, glasses, stage and music without leaving Training Mode, with previews
 - Dummy actions: moves on wake-up, after blocking and after being hit, and Burst during hitstun
+- Hitbox display: press Enter on TAB > "Hitboxes" to show or hide hurtboxes, attack boxes, push boxes, throw range and the
+  cross at the feet one by one, and 1P or 2P separately. You can also change the outline width and fill opacity.
 - Tools: pause and frame step, save states (4), saving and editing dummy recordings, rewinding a replay and taking
   control from any point, hiding the life gauge, music, color editor, button assignment, V-Sync, restarting the game
 - Skip the versus screen with a button (offline)

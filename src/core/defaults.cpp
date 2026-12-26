@@ -206,7 +206,15 @@ const std::vector<Section>& sections() {
             {"quick_training", "true", N_("メインメニューで HOME を押すと、キャラを選んで直接トレーニングを始められるようにする")},
         }},
         {"hitbox", "", {
-            {"show_push", "false", N_("押し合いの判定と投げ間合いも出すか")},
+            {"show_hurt", "true", N_("喰らい判定を出すか")},
+            {"show_hit", "true", N_("攻撃判定を出すか")},
+            {"show_push", "true", N_("押し合い判定を出すか")},
+            {"show_throw", "true", N_("投げ間合いを出すか")},
+            {"show_origin", "true", N_("足元の十字を出すか")},
+            {"show_1p", "true", N_("1P の判定を出すか")},
+            {"show_2p", "true", N_("2P の判定を出すか")},
+            {"line", "1", N_("枠の太さ（1〜10）")},
+            {"fill", "100", N_("塗りの濃さ（%。0〜200）")},
         }},
         {"colors", N_("判定の色（AARRGGBB）"), {
             {"hurt_fill", "4000C000", ""},

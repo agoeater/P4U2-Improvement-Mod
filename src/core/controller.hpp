@@ -33,17 +33,6 @@
 
 namespace p4im {
 
-struct Colors {
-    uint32_t hurt = 0x6000C000, hurtEdge = 0xFF00FF00;
-    uint32_t hit = 0x60FF0000, hitEdge = 0xFFFF2020;
-    uint32_t origin = 0xFFFFFFFF;
-    uint32_t invuln = 0x50FFFFFF, invulnEdge = 0xFFFFFFFF;  // 全身無敵のときの喰らい判定
-    uint32_t point = 0x50A050FF, pointEdge = 0xFFB070FF;     // 攻撃を受け止める状態のときの喰らい判定
-    uint32_t push = 0x00000000, pushEdge = 0xFFFFE040;       // 押し合い判定
-    uint32_t pushInv = 0xFF40E0FF;                           // 投げ無敵のときの押し合い判定の線
-    uint32_t throwFill = 0x40FF40FF, throwEdge = 0xFFFF60FF; // 投げ間合い
-};
-
 // ツール（一時停止・セーブステート・録画の管理など）
 constexpr int kPadActions = 4;  // 状態を保存・状態を読み込む・一時停止・コマ送り
 struct ToolsConfig {
@@ -88,7 +77,7 @@ struct Settings {
     Colors colors;
     double netHz = 10;
     double netHistorySec = 60;
-    bool showPush = true;          // 起動したときに押し合い判定・投げ間合いを出すか
+    BoxFilter boxes;               // 出す判定の種類と側
     double calibStepPx = 2, calibStepScale = 0.01;
     DummyConfig dummy;             // ダミーの行動（トレーニングだけ）
     SceneConfig scene;             // 対戦カードのスキップ・キャラ変更
@@ -116,7 +105,6 @@ struct View {
     bool panel = true, hitboxes = true, frameMeter = true, net = true, damage = true;
     bool calibrating = false;
     bool netGraph = true;  // 対戦中の右下のグラフ（回線・戦績を出しているときだけ）
-    bool push = true;  // 押し合い判定・投げ間合い（判定を出しているときだけ）
 };
 
 class Controller {
@@ -278,7 +266,7 @@ private:
     // ツール
     enum class Tool {
         None, Pause, Step, StateSlot, StateSave, StateLoad, RecSlot, RecSave, RecFile, RecLoad, RecMirror, RecEdit,
-        ShowHit, ShowMeter, ShowDamage, ShowInput,
+        ShowHit, HitAll, HitHurt, HitHit, HitPush, HitThrow, HitOrigin, HitSide1, HitSide2, HitLine, HitFill, ShowMeter, ShowDamage, ShowInput,
         ReplaySeek, ReplaySide, ReplayTake, ReplayRetry, Bgm, Hud, ColorPage, Vsync,
         ColorTarget, ColorChara, ColorNo, ColorBody, ColorFile, ColorPartRow, ColorOne, ColorHue, ColorSat, ColorVal, ColorPartReset, ColorReset, ColorSave, ColorUse, ColorOnline, ShareMode, CardSkip, OnlineBgm, MusicAdd, PadSwap, PadPage, Language, Update, Restart, Pad0, Pad1, Pad2, Pad3, PadBack,
     };
@@ -391,7 +379,8 @@ private:
     void tickQuick(const IMemory& mem, IMemoryWriter* writer);
     void swapSide(const IMemory& mem, IMemoryWriter* writer);  // 自分が動かす側を入れ替える
     void tickBgmList(const IMemory& mem);
-    bool toolsOpen_ = false, padPage_ = false;
+    bool toolsOpen_ = false, padPage_ = false, hitPage_ = false;
+    int hitRow_ = 0;
     int toolRow_ = 0, padRow_ = 0;
     std::string toolMsg_;
     bool paused_ = false;

@@ -328,10 +328,13 @@ GameFrame GameReader::read(const IMemory& mem, bool readBoxes) const {
                     s.facingRight = static_cast<int64_t>(*fc) == L_.players.facingRightValue;
                 auto hurt = readBoxList(mem, e, L_.boxes.hurtPtr, L_.boxes.hurtCount, BoxKind::Hurt);
                 auto hit = readBoxList(mem, e, L_.boxes.hitPtr, L_.boxes.hitCount, BoxKind::Hit);
-                if (!hit.empty() && L_.entities.owner.valid) {
+                if (L_.entities.owner.valid) {
                     uint64_t own = readPtr(mem, e + static_cast<uint64_t>(L_.entities.owner.offset));
-                    for (int p = 0; p < 2; ++p)
-                        if (own != 0 && own == f.players[p].base) f.players[p].frame.hitboxActive = true;
+                    for (int p = 0; p < 2; ++p) {
+                        if (own == 0 || own != f.players[p].base) continue;
+                        s.owner = p;
+                        if (!hit.empty()) f.players[p].frame.hitboxActive = true;
+                    }
                 }
                 s.boxes = std::move(hurt);
                 s.boxes.insert(s.boxes.end(), hit.begin(), hit.end());

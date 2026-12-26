@@ -305,6 +305,11 @@ int wmain(int argc, wchar_t** argv) {
             std::printf("行がありません: %s\n", label);
             ++ng;
         };
+        press(tr("判定"));
+        for (int i = 0; i < 4; ++i) c.onToolKey(MenuKey::Down, t, &t);
+        c.onToolKey(MenuKey::Right, t, &t);
+        page(L"tools_hit.bmp");
+        c.onToolKey(MenuKey::Backspace, t, &t);
         press(tr("カラー"));
         for (int i = 0; i < 15; ++i) c.tick(t, 1 + i / 60.0, W, H, &t);
         for (int i = 0; i < 2; ++i) c.onToolKey(MenuKey::Down, t, &t);
@@ -374,6 +379,18 @@ int wmain(int argc, wchar_t** argv) {
         for (int i = 0; i < 5; ++i) mc.onToolKey(MenuKey::Down, t, &t);
         mc.onToolKey(MenuKey::Right, t, &t);
         menuPage(L"anywhere_color.bmp");
+    }
+    {   // 判定の重ね表示（大きさは報告された画面に合わせた例）
+        std::vector<ScreenRect> v;
+        auto add = [&](float l, float t, float r, float b, BoxKind k, int p, uint8_t inv = 0) { const float q = s; v.push_back({l * q, t * q, r * q, b * q, k, p, inv}); };
+        add(620, 500, 900, 600, BoxKind::Hit, 0);
+        add(486, 682, 654, 948, BoxKind::Push, 0);
+        add(458, 438, 655, 972, BoxKind::Hurt, 0);
+        add(600, 520, 760, 640, BoxKind::Hurt, 0);
+        add(1266, 682, 1436, 946, BoxKind::Push, 1, kInvThrow);
+        add(1256, 383, 1443, 949, BoxKind::Hurt, 1);
+        layerBoxes(v);
+        shot(L"boxes.bmp", [&](int, int) { drawHitboxes(o, v, {{570 * s, 947 * s}, {1350 * s, 947 * s}}, Colors{}, s); });
     }
     {   // 16:9 でない画面の、余りの帯には何も描かないこと（帯はゲームが塗り直さないので、描くと残る）
         const GameRect g = gameRect(W, H);

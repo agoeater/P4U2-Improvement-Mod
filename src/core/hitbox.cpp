@@ -46,6 +46,27 @@ std::vector<ScreenRect> projectBoxes(const CharSnapshot& c, int player, const Ca
     return out;
 }
 
+bool BoxFilter::shows(const ScreenRect& r) const {
+    if (r.player == 0 || r.player == 1 ? !side[r.player] : !side[0] && !side[1]) return false;
+    switch (r.kind) {
+        case BoxKind::Hurt: return hurt;
+        case BoxKind::Hit: return hit;
+        case BoxKind::Push: return push;
+        case BoxKind::Throw: return throwRange;
+        default: return true;
+    }
+}
+
+void layerBoxes(std::vector<ScreenRect>& v) {
+    auto order = [](BoxKind k) { return k == BoxKind::Hit ? 3 : k == BoxKind::Throw ? 2 : k == BoxKind::Push ? 1 : 0; };
+    std::stable_sort(v.begin(), v.end(), [&](const ScreenRect& a, const ScreenRect& b) { return order(a.kind) < order(b.kind); });
+}
+
+uint32_t scaleAlpha(uint32_t c, int percent) {
+    const uint32_t a = std::min<uint32_t>(255, (c >> 24) * static_cast<uint32_t>(std::max(0, percent)) / 100);
+    return a << 24 | (c & 0xFFFFFF);
+}
+
 GameRect gameRect(int sw, int sh) {
     GameRect r{0, 0, sw, sh};
     if (sw <= 0 || sh <= 0) return r;

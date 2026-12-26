@@ -40,6 +40,8 @@ Essas teclas não chegam ao jogo (por padrão o jogo também usa TAB como START;
 - Hitboxes, medidor de frames, vantagem, dano e redução de combo (Treino, replays, versus offline)
 - Trocar personagem, cor, Persona, óculos, cenário e música sem sair do Modo Treino, com prévia
 - Ações do boneco: golpes ao levantar, após defender e após ser atingido, e Burst durante o hitstun
+- Exibição das hitboxes: em TAB > "Hitboxes", pressione Enter para mostrar ou ocultar, um a um, hurtboxes, caixas de ataque,
+  caixas de colisão, alcance de agarrão, a cruz nos pés e cada lado (1P, 2P). Dá para mudar a borda e a opacidade.
 - Ferramentas: pausa e avanço de frame, estados salvos (4), salvar e editar gravações do boneco, voltar um replay e
   assumir o controle de qualquer ponto, esconder a barra de vida, música, editor de cores, botões, V-Sync,
   reiniciar o jogo

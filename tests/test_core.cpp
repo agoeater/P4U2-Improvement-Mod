@@ -1141,7 +1141,10 @@ TEST(entities_active_and_owner) {
         GameReader r(GameLayout::fromIni(Ini::parse(base + "active = 0x68:u32&0x1\nowner = 0x60:u64\n"), &warn));
         CHECK(warn.empty());
         auto f = r.read(g.m, true);
-        CHECK(f.entities.size() == 1);
+        CHECK(f.entities.size() == 1 && f.entities[0].owner == 0);
+        g.m.set<uint64_t>(E1 + 0x60, FakeGame::P2); CHECK(r.read(g.m, true).entities[0].owner == 1);
+        g.m.set<uint64_t>(E1 + 0x60, 0); CHECK(r.read(g.m, true).entities[0].owner == 2);
+        g.m.set<uint64_t>(E1 + 0x60, FakeGame::P1);
         CHECK(f.players[0].frame.hitboxActive);
         CHECK(!f.players[1].frame.hitboxActive);
         g.m.set<uint32_t>(E1 + 0x68, 0);
@@ -3727,6 +3730,67 @@ static std::string releaseJson(const std::string& tag, const std::string& extra 
     return "{\"tag_name\":\"" + tag + "\",\"draft\":false,\"body\":\"a \\\"b\\\" \\u3042\\n[]{}\",\"author\":{\"id\":-1.5e3,\"x\":null},\"assets\":[{\"name\":\"other.zip\",\"size\":5000,\"digest\":null,\"browser_download_url\":\"https://x/\"},"
            "{\"name\":\"" + name + "\",\"size\":1304064,\"digest\":\"sha256:" + std::string(64, 'A') + "\",\"browser_download_url\":\"" + at + tag + "/d3d9.dll\"}]" + extra + "}";
 }
+TEST(hitbox_layers) {
+    std::vector<ScreenRect> v;
+    int n = 0;
+    for (BoxKind k : {BoxKind::Hit, BoxKind::Push, BoxKind::Hurt, BoxKind::Throw, BoxKind::Hurt}) { ScreenRect r; r.kind = k; r.player = n++; v.push_back(r); }
+    layerBoxes(v);
+    CHECK(v[0].player == 2 && v[1].player == 4 && v[2].kind == BoxKind::Push && v[3].kind == BoxKind::Throw && v[4].kind == BoxKind::Hit);
+    CHECK(scaleAlpha(0x40123456, 100) == 0x40123456 && scaleAlpha(0x40123456, 0) == 0x00123456 && scaleAlpha(0x40123456, 50) == 0x20123456 && scaleAlpha(0xC0123456, 200) == 0xFF123456);
+    CHECK(Settings::fromIni(Ini::parse("[hitbox]\nline = 99\nfill = -5\n"), nullptr).colors.line == 10 && Settings::fromIni(Ini::parse("[hitbox]\nfill = -5\n"), nullptr).colors.fill == 0);
+    CHECK(Settings::fromIni(Ini::parse(""), nullptr).colors.line == 1);
+    ToolGame g;  // ツールで変えて、設定に残る
+    Controller c = makeController(g, nullptr);
+    for (int i = 0; i < 40; ++i) c.tick(g.m, i / 60.0, 1920, 1080, &g.m);
+    c.onToolAction(Action::ToggleTools, g.m, &g.m);
+    goRow(c, g.m, "判定");
+    CHECK(c.view().hitboxes); c.onToolKey(MenuKey::Left, g.m, &g.m); CHECK(!c.view().hitboxes); c.onToolKey(MenuKey::Right, g.m, &g.m); CHECK(c.view().hitboxes);
+    c.onToolKey(MenuKey::Enter, g.m, &g.m); CHECK(c.toolsWindow().title == "判定");
+    goRow(c, g.m, "枠の太さ"); c.onToolKey(MenuKey::Right, g.m, &g.m);
+    CHECK(c.settings().colors.line == 2);
+    for (int i = 0; i < 9; ++i) c.onToolKey(MenuKey::Right, g.m, &g.m);
+    CHECK(c.settings().colors.line == 10);
+    goRow(c, g.m, "塗りの濃さ"); c.onToolKey(MenuKey::Left, g.m, &g.m);
+    CHECK(c.settings().colors.fill == 80);
+    const auto ini = c.takeToolIni();
+    CHECK(ini.size() >= 2 && ini.back().section == "hitbox" && ini.back().key == "fill" && ini.back().value == "80");
+}
+TEST(hitbox_filter) {
+    ScreenRect r;
+    BoxFilter f;
+    for (BoxKind k : {BoxKind::Hurt, BoxKind::Hit, BoxKind::Push, BoxKind::Throw}) for (int p : {0, 1, 2}) { r.kind = k; r.player = p; CHECK(f.shows(r)); }
+    f.push = false; r.kind = BoxKind::Push; CHECK(!f.shows(r)); r.kind = BoxKind::Throw; CHECK(f.shows(r));
+    f.side[0] = false; r.kind = BoxKind::Hit; r.player = 0; CHECK(!f.shows(r)); r.player = 1; CHECK(f.shows(r)); r.player = 2; CHECK(f.shows(r));  // 持ち主が分からないものは残す
+    f.side[1] = false; CHECK(!f.shows(r));
+    // v18 までの設定（show_push が投げ間合いも兼ねていた）を引き継ぐ
+    auto old = Settings::fromIni(Ini::parse("[hitbox]\nshow_push = false\n"), nullptr).boxes;
+    CHECK(!old.push && !old.throwRange && old.hurt && old.hit && old.origin && old.side[0] && old.side[1]);
+    // 画面で選ぶと、その種類だけ消えて、設定に残る
+    ToolGame g;
+    Controller c = makeController(g, nullptr);
+    double t = 0;
+    auto run = [&](int n) { for (int i = 0; i < n; ++i, t += 1.0 / 60) { c.tick(g.m, t, 1920, 1080, &g.m); } };
+    run(40);
+    auto count = [&](BoxKind k, int p) { return std::count_if(c.rects().begin(), c.rects().end(), [&](const ScreenRect& q) { return q.kind == k && q.player == p; }); };
+    const auto hurt0 = count(BoxKind::Hurt, 0), hurt1 = count(BoxKind::Hurt, 1);
+    CHECK(hurt0 > 0 && hurt1 > 0 && c.origins().size() == 2);
+    c.onToolAction(Action::ToggleTools, g.m, &g.m);
+    goRow(c, g.m, "判定"); c.onToolKey(MenuKey::Enter, g.m, &g.m);
+    goRow(c, g.m, "1P"); c.onToolKey(MenuKey::Enter, g.m, &g.m); run(1);
+    CHECK(count(BoxKind::Hurt, 0) == 0 && count(BoxKind::Hurt, 1) == hurt1 && c.origins().size() == 1);
+    c.onToolKey(MenuKey::Enter, g.m, &g.m);
+    goRow(c, g.m, "喰らい判定"); c.onToolKey(MenuKey::Right, g.m, &g.m); run(1);
+    CHECK(count(BoxKind::Hurt, 0) == 0 && count(BoxKind::Hurt, 1) == 0 && c.origins().size() == 2);
+    c.takeToolIni();
+    goRow(c, g.m, "押し合い判定"); c.onToolKey(MenuKey::Right, g.m, &g.m);
+    std::string text = "[hitbox]\n";
+    for (auto& i : c.takeToolIni()) text += i.key + " = " + i.value + "\n";
+    const auto kept = Settings::fromIni(Ini::parse(text), nullptr).boxes;
+    CHECK(!kept.push && kept.throwRange);
+    c.onToolKey(MenuKey::Backspace, g.m, &g.m); CHECK(c.toolsOpen() && c.toolsWindow().title == "ツール");
+    c.onToolKey(MenuKey::Enter, g.m, &g.m); CHECK(c.toolsWindow().title == "判定");
+    c.switchMenu(g.m); CHECK(c.toolsOpen() && c.toolsWindow().title == "ツール");
+}
 TEST(game_rect_16_9) {
     auto is = [](int sw, int sh, int x, int y, int w, int h) { const auto r = gameRect(sw, sh); return r.x == x && r.y == y && r.w == w && r.h == h; };
     CHECK(is(1920, 1080, 0, 0, 1920, 1080) && is(1280, 720, 0, 0, 1280, 720) && is(3840, 2160, 0, 0, 3840, 2160) && is(1366, 768, 0, 0, 1366, 768));
@@ -3902,6 +3966,10 @@ TEST(i18n_screens) {
             check(w);
             c.onToolKey(MenuKey::Down, g.m, &g.m);
         }
+        goRow(c, g.m, tr("判定")); c.onToolKey(MenuKey::Enter, g.m, &g.m);
+        CHECK(c.toolsWindow().rows.size() > 10); check(c.toolsWindow());
+        c.onToolKey(MenuKey::Enter, g.m, &g.m); check(c.toolsWindow()); c.onToolKey(MenuKey::Enter, g.m, &g.m);  // 全部オフのときも
+        c.onToolKey(MenuKey::Backspace, g.m, &g.m);
         goRow(c, g.m, tr("カラー")); c.onToolKey(MenuKey::Enter, g.m, &g.m);
         for (int i = 0; i < 3; ++i) c.tick(g.m, 1 + i / 60.0, 1920, 1080, &g.m);
         check(c.toolsWindow());

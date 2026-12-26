@@ -40,6 +40,8 @@ Estas teclas no llegan al juego (por defecto el juego también usa TAB como STAR
 - Hitboxes, medidor de frames, ventaja, daño y reducción de combo (Entrenamiento, repeticiones, versus sin conexión)
 - Cambiar personaje, color, Persona, gafas, escenario y música sin salir de Entrenamiento, con vista previa
 - Acciones del muñeco: golpes al levantarse, tras bloquear y tras recibir un golpe, y Burst durante el hitstun
+- Hitboxes: en TAB > "Hitboxes", pulsa Enter para mostrar u ocultar por separado hurtboxes, cajas de ataque, cajas de
+  colisión, alcance de agarre, la cruz en los pies y cada lado (1P, 2P). También puedes cambiar el borde y la opacidad.
 - Herramientas: pausa y avance de frame, estados guardados (4), guardar y editar grabaciones del muñeco, retroceder una
   repetición y tomar el control desde cualquier punto, ocultar la barra de vida, música, editor de colores, botones,
   V-Sync, reiniciar el juego

@@ -25,6 +25,7 @@ struct CharSnapshot {
     double posX = 0, posY = 0;  // 世界座標（ゲーム内部の単位）
     bool facingRight = true;
     uint8_t inv = 0;  // 無敵の種類（喰らい判定・押し合い判定の色を変える）
+    int owner = 2;    // 飛び道具などの持ち主（0 = 1P、1 = 2P、2 = 分からない）
     std::vector<Box> boxes;
 };
 
@@ -53,9 +54,34 @@ struct ScreenRect {
     uint8_t inv = 0;
 };
 
+// 判定の色と描き方
+struct Colors {
+    uint32_t hurt = 0x6000C000, hurtEdge = 0xFF00FF00;
+    uint32_t hit = 0x60FF0000, hitEdge = 0xFFFF2020;
+    uint32_t origin = 0xFFFFFFFF;
+    uint32_t invuln = 0x50FFFFFF, invulnEdge = 0xFFFFFFFF;  // 全身無敵のときの喰らい判定
+    uint32_t point = 0x50A050FF, pointEdge = 0xFFB070FF;     // 攻撃を受け止める状態のときの喰らい判定
+    uint32_t push = 0x38FFE040, pushEdge = 0xFFFFE040;       // 押し合い判定
+    uint32_t pushInv = 0xFF40E0FF;                           // 投げ無敵のときの押し合い判定の線
+    uint32_t throwFill = 0x40FF40FF, throwEdge = 0xFFFF60FF; // 投げ間合い
+    int line = 1;    // 枠の太さ（縦 1080 の画面でのドット数）
+    int fill = 100;  // 塗りの濃さ（%。上の色の濃さに掛ける）
+};
+
 // screenW/H は実際の描画先の大きさ
 std::vector<ScreenRect> projectBoxes(const CharSnapshot& c, int player, const Camera& cam,
                                      const Projection& pr, double screenW, double screenH);
+
+// 出す判定。F2 の入・切とは別に、種類と側ごとに選べる
+struct BoxFilter {
+    bool hurt = true, hit = true, push = true, throwRange = true, origin = true;
+    bool side[2] = {true, true};
+    bool shows(const ScreenRect& r) const;
+};
+
+// 重ねて描く順（喰らい → 押し合い → 投げ間合い → 攻撃）に並べ替える
+void layerBoxes(std::vector<ScreenRect>& rects);
+uint32_t scaleAlpha(uint32_t argb, int percent);
 
 // 原点（キャラの足元）を画面座標に直す（目印の十字を描くため）
 void projectPoint(double worldX, double worldY, const Camera& cam, const Projection& pr,

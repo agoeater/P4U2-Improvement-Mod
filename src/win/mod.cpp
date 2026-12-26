@@ -478,26 +478,7 @@ struct Mod::Impl {
         const float s = uiScale * static_cast<float>(h) / 1080.f;
         const auto& perm = ctl->perm();
         const auto& view = ctl->view();
-        const auto& col = ctl->settings().colors;
-        if (perm.overlay && view.hitboxes) {
-            for (auto& r : ctl->rects()) {
-                uint32_t in = col.hurt, edge = col.hurtEdge;
-                switch (r.kind) {
-                    case BoxKind::Hit: in = col.hit; edge = col.hitEdge; break;
-                    case BoxKind::Push: in = col.push; edge = r.inv & (kInvAll | kInvThrow) ? col.pushInv : col.pushEdge; break;
-                    case BoxKind::Throw: in = col.throwFill; edge = col.throwEdge; break;
-                    default:
-                        if (r.inv & kInvAll) { in = col.invuln; edge = col.invulnEdge; }
-                        else if (r.inv & kInvPoint) { in = col.point; edge = col.pointEdge; }
-                }
-                if (in >> 24) overlay.fill(r.left, r.top, r.right, r.bottom, in);
-                overlay.frame(r.left, r.top, r.right, r.bottom, edge);
-            }
-            for (auto& o : ctl->origins()) {
-                overlay.fill(o.first - 6 * s, o.second - 1, o.first + 6 * s, o.second + 1, col.origin);
-                overlay.fill(o.first - 1, o.second - 6 * s, o.first + 1, o.second + 6 * s, col.origin);
-            }
-        }
+        if (perm.overlay && view.hitboxes) drawHitboxes(overlay, ctl->rects(), ctl->origins(), ctl->settings().colors, s);
         if (perm.overlay && view.frameMeter && ctl->frame().players[0].frameFlagsKnown) drawFrameMeter(overlay, ctl->frameMeter(), w, h, s);
         if (ctl->onlineView()) {
             if (ctl->online().battle()) { if (view.netGraph) drawNetGraph(overlay, ctl->net(), w, h, s); }
