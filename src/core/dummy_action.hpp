@@ -17,7 +17,7 @@
 
 namespace p4im {
 
-enum class DummyEvent { None, Wakeup, Guard, Hit, Burst };
+enum class DummyEvent { None, Wakeup, Guard, Hit };
 const char* dummyEventName(DummyEvent e);
 
 struct DummyChoice {
@@ -33,12 +33,20 @@ struct DummyTrigger {
     int delayRandom = 0;                     // さらに 0〜この数のフレームを毎回ランダムに足す
     bool commandsFirst = false;              // メニューでの並び（コマンドを行動1 に表示する）
     bool enabled() const { return (!slots.empty() || !commands.empty()) && chance > 0; }
-    std::string describe() const;            // 例 "1:50 623C:50（100%）"
+    std::string describe(bool shadow = false) const;  // 例 "1:50 623C:50（100%）"
 };
 
 // "623C" "236236D" "5A" "2B" "AB" を読む。右向きのときの 1 周ぶんの入力（方向はテンキー、A=0x10 B=0x20 C=0x40 D=0x80）。
 // 方向は 1 フレームずつ、最後の方向にボタンを重ね、最後にニュートラル 1 フレームで離す
 std::optional<std::vector<uint16_t>> parseDummyCommand(const std::string& s, std::string* err);
+// 全キャラ共通の行動の名前（ゲームの中の呼び名。"2AB" → 「足払い」）。名前の無いコマンドは空
+// shadow = ダミーがシャドウタイプ（"ACD" がマックスバーストではなくシャドウ暴走になる）
+std::string dummyMoveName(const std::string& command, bool shadow = false);
+// バーストは入れるタイミングで別の技になるので、ほかのコマンドのように硬直の間ずっと流すことはしない。
+// リバーサルバースト（青）= 起き上がりの動作中・ガード硬直の間・食らっている間に入れる
+inline constexpr char kReversalBurst[] = "BURST";
+// マックスバースト（金）・シャドウ暴走 = 動けるようになってから入れる（"ACD"）
+bool dummyIsMaxBurst(const std::string& command);
 // 1 周ぶんを total フレームまで繰り返し、左向きなら左右を入れ替える
 std::vector<uint16_t> buildCommandFrames(const std::vector<uint16_t>& cycle, bool facingRight, size_t total);
 
@@ -62,9 +70,8 @@ struct DummyConfig {
     int commandSlot = 5;
     bool configured() const { return playState.valid && playSlot.valid; }
     bool commandsUsable() const { return configured() && recordData.valid; }
-    // 食らったら即バースト: 出す確率（%、0 = 使わない）と、出なかったときにあきらめるまでのフレーム数
-    int burst = 0;
-    int burstWindow = 45;
+    bool oldBurst = false;     // 前の版の「即バースト」（burst_chance）を、くらい後の行動に移した。保存するときに消す
+    int burstWindow = 45;      // のけぞり中のバーストが出なかったときに、あきらめるまでのフレーム数
     AddrExpr burstGauge;       // バーストゲージ（1P・2P の順の i32）。空なら見ない
     int64_t burstNeed = 1000000;  // バーストに要るゲージの量
     struct Lock {
@@ -72,9 +79,13 @@ struct DummyConfig {
         FieldSpec field;
     };
     std::vector<Lock> burstLocks;  // どれかが当てはまる間はバーストできない（ゲームの判定と同じ条件）。空なら見ない
+    std::vector<FieldSpec> burstReversal;  // どれかが当てはまる間は、A+C+D がリバーサルバーストになる（ゲームの判定と同じ条件）
+    std::vector<Lock> burstLocksHit;  // のけぞり中だけ見るもの（バーストできない攻撃を受けているなど）
+    bool shadow = false;  // 今のダミーがシャドウタイプか（Controller が毎フレーム入れる。技名の表示に使う）
     // 今バーストできるか。読めない項目は「できる」とみなす（出なければ burstWindow であきらめる）
-    bool burstReady(const IMemory& mem, uint64_t chara) const;
-    bool anyTrigger() const { return wakeup.enabled() || guard.enabled() || hit.enabled() || burst > 0; }
+    bool burstReady(const IMemory& mem, uint64_t chara, bool hitstun = true) const;
+    bool usesBurst() const;  // バーストを使う設定が 1 つでもあるか
+    bool anyTrigger() const { return wakeup.enabled() || guard.enabled() || hit.enabled(); }
 
     static DummyConfig fromIni(const Ini& ini, std::vector<std::string>* warnings);
 };
@@ -94,7 +105,10 @@ struct DummyObs {
     bool thrown = false;       // 投げられている（投げ抜けを受け付けている間を含む）
     bool threwOff = false;     // 投げ抜けした
     bool facingRight = true;
-    bool moveStarted = false;  // 動けず、硬直でもなく、共通動作（CmnAct…）でもない ＝ 技が始まった
+    bool moveStarted = false;  // 動けず、硬直でもなく、共通動作（CmnAct…）でもない ＝ 技が始まった（クイックエスケープは共通動作だが、技に数える）
+    bool rising = false;       // 起き上がりの動作中（または受け身）
+    bool reversal = false;     // 今 A+C+D を入れるとリバーサルバーストになる
+    bool jumping = false;      // ジャンプの動作の間（ミニジャンプには専用の動作が無く、ここに入る）
 };
 
 // 何をするか（DummyDirector が決め、Controller がメモリに書く）
@@ -120,8 +134,14 @@ private:
     bool sawWake_ = false, sawHit_ = false, sawBlock_ = false;
     DummyEvent rolledFor_ = DummyEvent::None;
     std::optional<DummyChoice> choice_;
+    bool waitMax_ = false;  // マックスバーストになるまで待っている
     int delay_ = 0;  // 今回遅らせるフレーム数（choice_ と一緒に決める）
     void choose(const DummyTrigger* t, std::mt19937& rng);
+    // くらい後の行動にリバーサルバーストがあるときは、食らった瞬間に（1 コンボに 1 回）選んでおく
+    struct HitRoll { std::optional<DummyChoice> choice; int delay = 0; };
+    std::optional<HitRoll> hitRoll_;
+    void chooseHit(const DummyConfig& c, std::mt19937& rng);
+    int burstDelay_ = -1;       // のけぞり中のバーストまでの残りフレーム（-1 = 待っていない）
     bool mashing_ = false;
     bool mashFacing_ = true;
     std::string mashCmd_;
@@ -132,6 +152,7 @@ private:
     bool burstWant_ = false;    // 決めた結果
     bool burstGaveUp_ = false;  // 出ると思ったのに出なかった。次の攻撃をもらうまで待つ
     int burstFrames_ = 0;
+    bool burstTried_ = false;   // 入れてみた。出なくても、コンボの終わりにもう一度は知らせない
     bool burstUsed_ = false;    // バーストを出した。動けるようになるか受け身を取るまで、もう出さない
     void clear() { const bool used = burstUsed_; reset(); burstUsed_ = used; }  // コンボは続いている
     DummyOrder whileThrown();

@@ -1,4 +1,4 @@
-﻿P4U2 Improvement Mod  v18
+﻿P4U2 Improvement Mod  v20
 For the Steam version of Persona 4 Arena Ultimax (unofficial)
 
 == Read this first ==
@@ -31,24 +31,26 @@ F6  Save state              F7  Load state            F8  Pause
 F9  Frame step              F10 Reload settings       F11 Dummy actions
 DELETE  Reset the damage display                      TAB  Tools
 HOME  Change character, color, stage and music
+While paused with F8, a bar at the bottom of the screen shows the keys to resume and to step.
 On a stick or pad, pause the game in Training Mode or a replay and press SELECT (BACK) to open the menus. Press it
 again to switch between them.
+Close a menu with Esc (START on a pad), or with the key that opened it. In Dummy actions, B / Backspace sets an action to None.
 Tools (TAB) open anywhere, including menus and matches, and list only what works there.
 These keys are not passed to the game (by default the game also uses TAB as START; change it in [keys] if you need it).
 
 == Features ==
 - Hitboxes, frame meter, frame advantage, damage and combo scaling (Training, replays, offline versus)
 - Change character, color, Persona, glasses, stage and music without leaving Training Mode, with previews
-- Dummy actions: moves on wake-up, after blocking and after being hit, and Burst during hitstun
+- Dummy actions: moves on wake-up, after blocking and after being hit, including Bursts
 - Hitbox display: press Enter on TAB > "Hitboxes" to show or hide hurtboxes, attack boxes, push boxes, throw range and the
   cross at the feet one by one, and 1P or 2P separately. You can also change the outline width and fill opacity.
 - Tools: pause and frame step, save states (4), saving and editing dummy recordings, rewinding a replay and taking
   control from any point, hiding the life gauge, music, color editor, button assignment, V-Sync, restarting the game
 - Skip the versus screen with a button (offline)
 - History of your online grade, color and PSR, plus ping and rollback during matches
-- Start training from the main menu: press HOME there, pick characters, stage, music and which side you control (1P or
-  2P), and go straight in. It remembers your last setup, so HOME and confirm is enough. The first time, enter Training
-  Mode the normal way once.
+- Start training from the title screen, the main menu or training character select: press HOME there, pick characters, stage, music and which
+  side you control (1P or 2P), and go straight in. It remembers your last setup, so HOME and confirm is enough. The
+  first time, enter Training Mode the normal way once.
 - The scaling row also shows each character's combo rate, the Shadow type (90%) and an opponent in Awakening (62.5%)
 The pictures in the HOME menu are made from your own game files the first time you open it.
 
@@ -66,21 +68,40 @@ The pictures in the HOME menu are made from your own game files the first time y
 - TAB > "Add music" opens a window where you choose your files (.mp3, .m4a, .aac, .wav, .wma or .flac, several at once).
 - They are copied to the p4u2im_music folder and listed after the game's songs in "Music". Where music can be changed, the
   song starts right away. You can also put files in that folder yourself and reopen TAB. Delete them there to remove them.
+- You can also add music on the title screen and in the main menu.
+- The song you pick in training is remembered and plays whenever you enter training. You can also pick it in HOME > "Music".
+  To stop, pick one of the game's songs.
 - For online matches, pick one in "Match music".
 - Up to 20 minutes per song. Loudness is matched to the game's music, songs loop from the start, and the game's BGM
   volume setting applies.
 - Your songs play only on your side. Neither the file nor its name is sent to your opponent.
 
 == Online ==
-In online matches the mod changes only the colors you see and the music you hear (and the length of the versus screen, if you
-turn that on below). It never touches the match itself.
+In online matches the mod changes only the colors you see and the music you hear. The length of the versus screen, the
+input delay and automatic rematches change only if you turn those on below.
 - Sharing: with an opponent who has the same mod, you exchange colors and the "Match music" chosen in TAB. If both picked
   a song, player 1's song plays. Songs you don't own are not played. "Sharing" in TAB can be set to colors only or off.
 - To do this, the mod sends your opponent one short "I have this mod" message. Their Steam ID is used only as the address;
-  names and IDs are never shown or saved. With "Sharing" off and "Versus screen" on Show, nothing is sent.
+  your opponent's name and ID are never shown or saved. With "Sharing" off, "Versus screen" on Show,
+  "Input delay" on Game default and "Rematch" on Don't use, nothing is sent.
 - Versus screen (off by default, experimental): set it to Skip in TAB to skip the versus screen automatically. It works only in
   player matches with just two people in the room, when your opponent also has v18 or later set to Skip. Both sides move on
   together once both have finished loading.
+- Input delay (game default at first, experimental): the game always uses 3 frames, whatever the connection. TAB lets you pick
+  0 to 6 frames. It works only in player matches with just two people in the room, when your opponent has also picked a value
+  with v20 or later. Both players use the higher value. Choose it before character select ends. A lower value feels faster but
+  gives both players more rollback.
+  Rule of thumb: 1 frame for every 60 ms of ping (60 ms = 1, 120 ms = 2, 180 ms = 3). If you notice rollback, add one more.
+- Rematch (off by default, experimental): set it to "Ask after each match" in TAB and the results screen asks "Rematch?".
+  It works only in player matches with just two people in the room, when your opponent also has it on with v20 or later.
+  If both choose "Yes", the mod moves past the results screen, readies up in the room and confirms the same character and color
+  in character select, behind a "Rematch" screen. Pick "Yes, and save the replay" to keep the replay ("Yes" alone does not
+  save it). Confirm and Cancel are the same buttons as in the game's menus. To take over, press Cancel in the room, or any
+  direction or button other than Confirm in character select. Not available in ranked matches or rooms with three or more people.
+- Join notice (on by default, experimental): when someone joins the room during a player match, their name and their ping to
+  the host appear at the top of the screen for a few seconds (their ping to you if you are the host). The mod only reads
+  values the game already has, and the match is not affected. The name is only shown, never saved or sent. Turn it off with
+  "Join notice" in TAB.
 There is no official guarantee that playing online with a mod installed is allowed. If in doubt, uninstall it first.
 During a match, F4 cycles: hide the graph at the bottom right > hide all > show all.
 

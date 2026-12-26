@@ -282,10 +282,10 @@ UiWindow RecordEditor::window() const {
         at += r.length;
     }
     if (capturing_)
-        w.hints = {{tr("レバー + ボタン"), tr("同時に入れて離す")}, {tr("テンキー + A B C D"), tr("キーボード")}, {"Enter", tr("決定")}, {"Backspace", tr("やめる")}};
+        w.hints = {{tr("レバー + ボタン"), tr("同時に入れて離す")}, {tr("テンキー + A B C D"), tr("キーボード")}, {"Enter", tr("決定")}, {"Esc", tr("やめる")}};
     else
         w.hints = {{"↑↓", tr("選ぶ")}, {"←→", tr("長さ")}, {"A / Enter", tr("入力を変える")}, {"C / 7", tr("下に足す")}, {"D / 9", tr("消す")},
-                   {"B / Backspace", tr("書き込んで戻る")}, {"SELECT", tr("変えずに戻る")}};
+                   {"B / Esc", tr("書き込んで戻る")}, {"SELECT", tr("変えずに戻る")}};
     return w;
 }
 

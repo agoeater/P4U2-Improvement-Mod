@@ -38,6 +38,7 @@ ToolsConfig ToolsConfig::fromIni(const Ini& ini, std::vector<std::string>* w) {
     addr("owner_side", c.ownerSide);
     addr("hud_flag", c.hudFlag);
     c.bgmLive = ini.getBool("tools", "bgm_live", false);
+    c.trainBgm = unescapeName(ini.get("tools", "training_bgm_file"));
     for (auto& t : splitList(ini.get("tools", "bgm_owned")))
         if (!t.empty() && t.size() < 5 && t.find_first_not_of("0123456789") == std::string::npos) c.bgmOwned.push_back(std::stoi(t));
     for (int i = 0; i < kPadActions; ++i) c.pads[i] = static_cast<uint32_t>(ini.getInt("keys", kPadActionKeys[i], 0)) & kPadUse;
@@ -201,22 +202,30 @@ void Controller::openTools(const IMemory& mem) {
         bgmPick_ = std::find(bgmList_.begin(), bgmList_.end(), cur) != bgmList_.end() ? cur : bgmList_.empty() ? -1 : bgmList_.front();
 }
 
-void Controller::playBgmPick(const IMemory& mem) {
+void Controller::setTrainSong(int id) {
+    keepBgm_ = isMusicFile(id) ? id : -1;
+    keepTried_ = true;
+    const std::string name = keepBgm_ >= 0 ? music_.name(id) : "";
+    if (name == s_.tools.trainBgm) return;
+    s_.tools.trainBgm = name;
+    pendingToolIni_.push_back({"tools", "training_bgm_file", escapeName(name)});
+}
+
+void Controller::playBgmPick() {
     bgmRequest_ = bgmPick_;
-    keepBgm_ = perm_.trainingWrites && isMusicFile(bgmPick_) ? bgmPick_ : -1;
-    keepBase_ = scene_.currentBgm(mem);
     keepDue_ = false;
+    if (perm_.trainingWrites) setTrainSong(bgmPick_);
     toolMessage(tr("曲を読み込んでいます"));
 }
 
-void Controller::musicAdded(const IMemory& mem, const std::vector<std::string>& names, bool failed) {
+void Controller::musicAdded(const IMemory&, const std::vector<std::string>& names, bool failed) {
     music_.refresh();
     bgmList_.erase(std::remove_if(bgmList_.begin(), bgmList_.end(), isMusicFile), bgmList_.end());
     bgmList_.insert(bgmList_.end(), music_.ids().begin(), music_.ids().end());
     const int id = names.empty() ? -1 : music_.find(names.front());
     if (id >= 0) {
         bgmPick_ = id;
-        if (bgmUsable_ && perm_.sound) playBgmPick(mem);
+        if (bgmUsable_ && perm_.sound) playBgmPick();
         else toolMessage(tr("曲を追加しました"));
     }
     if (failed) toolMessage(tr("追加できない曲がありました"));
@@ -367,6 +376,13 @@ std::vector<Controller::ToolRow> Controller::toolRows() const {
         field(Tool::ShareMode, tr("共有"), s_.online.share == M::All ? tr("カラーと曲") : s_.online.share == M::Color ? tr("カラーだけ") : tr("しない"), true,
               share_.connected() ? tr("相手も同じ mod です") : tr("同じ mod の相手と"));
         field(Tool::CardSkip, tr("対戦カード"), s_.online.cardSkip ? tr("飛ばす") : tr("そのまま"), true, share_.peerCard() ? tr("相手もオンです") : tr("2 人ともオンのとき")).tone = s_.online.cardSkip ? Tone::Good : Tone::Dim;
+        const int want = s_.online.inputDelay, theirs = delay_.peerWant();
+        auto& delayRow = field(Tool::InputDelay, tr("入力遅延"), want ? std::to_string(delayFrames(want)) + " F" : tr("ゲームのまま（3F）"), true,
+              delay_.failed() ? tr("そろわなかったので 3F") : delay_.agreed() ? trf("この試合は {0}F", delayFrames(delay_.agreed())) : theirs ? trf("相手は {0}F", delayFrames(theirs)) : tr("2 人とも選んだとき。大きいほう"));
+        delayRow.tone = want ? Tone::Good : Tone::Dim;
+        delayRow.note = tr("目安: ping 60ms ごとに 1F");
+        field(Tool::Rematch, tr("再戦"), s_.online.rematch ? tr("試合のあとに選ぶ") : tr("使わない"), true, share_.peerRematch() ? tr("相手もオンです") : tr("2 人ともオンのとき")).tone = s_.online.rematch ? Tone::Good : Tone::Dim;
+        field(Tool::JoinNotice, tr("入室のお知らせ"), s_.online.joinNotice ? tr("出す") : tr("出さない"), true, tr("プレマの対戦中")).tone = s_.online.joinNotice ? Tone::Good : Tone::Dim;
         if (bgmUsable_) {
             const auto list = onlineSongs();
             const auto it = std::find(list.begin(), list.end(), onlineSong());
@@ -436,12 +452,12 @@ UiWindow Controller::toolsWindow() const {
     const int at = std::clamp(padPage_ ? padRow_ : colorPage_ ? colorRow_ : hitPage_ ? hitRow_ : toolRow_, 0, static_cast<int>(sel.size()) - 1);
     if (!sel.empty()) rows[sel[static_cast<size_t>(at)]].row.selected = true;
     for (auto& r : rows) w.rows.push_back(std::move(r.row));
-    if (padAssign_ >= 0) w.hints = {{tr("ボタン"), tr("同時に押して離す")}, {"Backspace", tr("やめる")}};
-    else if (padPage_) w.hints = {{"↑↓", tr("選ぶ")}, {"A / Enter", tr("登録する")}, {"←→", tr("消す")}, {"B / Backspace", tr("戻る")}};
-    else if (colorPage_) w.hints = {{"↑↓", tr("選ぶ")}, {"←→", tr("変える")}, {tr("LB・RB / 7・9"), tr("大きく変える")}, {"B / Backspace", tr("戻る")}};
-    else if (hitPage_) w.hints = {{"↑↓", tr("選ぶ")}, {"←→", tr("変える")}, {"B / Backspace", tr("戻る")}};
+    if (padAssign_ >= 0) w.hints = {{tr("ボタン"), tr("同時に押して離す")}, {"Esc", tr("やめる")}};
+    else if (padPage_) w.hints = {{"↑↓", tr("選ぶ")}, {"A / Enter", tr("登録する")}, {"←→", tr("消す")}, {"B / Esc", tr("戻る")}};
+    else if (colorPage_) w.hints = {{"↑↓", tr("選ぶ")}, {"←→", tr("変える")}, {tr("LB・RB / 7・9"), tr("大きく変える")}, {"B / Esc", tr("戻る")}};
+    else if (hitPage_) w.hints = {{"↑↓", tr("選ぶ")}, {"←→", tr("変える")}, {"B / Esc", tr("戻る")}};
     else {
-        w.hints = {{"↑↓", tr("選ぶ")}, {"←→", tr("変える")}, {"A / Enter", tr("決定")}, {"B / Backspace", tr("閉じる")}};
+        w.hints = {{"↑↓", tr("選ぶ")}, {"←→", tr("変える")}, {"A / Enter", tr("決定")}, {"B / Esc", tr("閉じる")}};
         if (perm_.trainingWrites) w.hints.push_back({"SELECT", tr("キャラ・ステージへ")});
     }
     return w;
@@ -582,7 +598,7 @@ void Controller::toolAct(Tool id, int dir, const IMemory& mem, IMemoryWriter* wr
             break;
         case Tool::Bgm: {
             if (bgmList_.empty() || !perm_.sound || !writer) break;
-            if (press) { playBgmPick(mem); break; }
+            if (press) { playBgmPick(); break; }
             const int n = static_cast<int>(bgmList_.size());
             const int at = static_cast<int>(std::find(bgmList_.begin(), bgmList_.end(), bgmPick_) - bgmList_.begin());
             bgmPick_ = bgmList_[static_cast<size_t>(((at + dir) % n + n) % n)];
@@ -597,6 +613,19 @@ void Controller::toolAct(Tool id, int dir, const IMemory& mem, IMemoryWriter* wr
         case Tool::CardSkip:
             s_.online.cardSkip = !s_.online.cardSkip;
             pendingToolIni_.push_back({"online", "card_skip", s_.online.cardSkip ? "true" : "false"});
+            break;
+        case Tool::InputDelay:
+            // ゲームのまま → 0F → 1F … 6F の順
+            s_.online.inputDelay = delayCode(cycle(s_.online.inputDelay ? delayFrames(s_.online.inputDelay) + 1 : 0, kDelayMax + 2) - 1);
+            pendingToolIni_.push_back({"online", "input_delay", std::to_string(s_.online.inputDelay ? delayFrames(s_.online.inputDelay) : -1)});
+            break;
+        case Tool::Rematch:
+            s_.online.rematch = !s_.online.rematch;
+            pendingToolIni_.push_back({"online", "rematch", s_.online.rematch ? "true" : "false"});
+            break;
+        case Tool::JoinNotice:
+            s_.online.joinNotice = !s_.online.joinNotice;
+            pendingToolIni_.push_back({"online", "join_notice", s_.online.joinNotice ? "true" : "false"});
             break;
         case Tool::OnlineBgm: {
             const auto list = onlineSongs();
@@ -643,6 +672,7 @@ void Controller::onToolAction(Action a, const IMemory& mem, IMemoryWriter* write
     if (a == Action::LoadState) loadState(mem, writer);
     if (a == Action::ToggleTools) {
         if (toolsOpen_) closeTools();
+        else if (rematch_.open()) return;  // 再戦を選んでいる間は重ねない
         else if (canOpenTools()) openTools(mem);
         else toolMessage(tr("ツールは無効です（[tools] enabled）"));
     }

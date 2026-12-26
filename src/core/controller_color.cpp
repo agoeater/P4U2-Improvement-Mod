@@ -50,7 +50,7 @@ void Controller::writePalette(IMemoryWriter& w, uint64_t pal, uint64_t at, const
         if (from[i] == to[i]) { ++i; continue; }
         size_t e = i;
         while (e < 256 && from[e] != to[e]) ++e;
-        w.write(pal + at + i * 4, &to[i], (e - i) * 4);
+        w.writeBulk(pal + at + i * 4, &to[i], (e - i) * 4);  // write は 64 バイト（16 色）まで
         i = e;
     }
     const int32_t dirty = 1;
@@ -77,11 +77,16 @@ void Controller::tickColors(const IMemory& mem, IMemoryWriter* writer) {
     }
     if (colorFlash_ > 0) --colorFlash_;
     if (!colorPage_ && colorFlash_ == 0 && ++colorTick_ % 10 != 0) return;
+    peerShown_ = peerBlocked_ = 0;
     for (int i = 0; i < kColorTargets; ++i) {
         ColorSeen& t = colorSeen_[i];
         auto place = colorPlace(mem, i);
-        if (place && !perm_.cosmetic && !outsideSync(mem, place->pal)) place.reset();
         const ShareLook* peer = place ? peerLook(*place, i < 4 ? i / 2 : (i - 4) / 6) : nullptr;
+        if (place && !perm_.cosmetic && !outsideSync(mem, place->pal)) {
+            peerBlocked_ += peer && peer->pal[static_cast<size_t>(place->slot)];
+            place.reset();
+            peer = nullptr;
+        }
         const auto* file = place && !peer ? fileColors(place->fileKey, place->chara, place->slot) : nullptr;
         PaletteColors base, work;
         if (!place || (i >= 4 && !file && !peer && !colorOrig_.count(place->orig)) || !mem.read(place->pal + kPalBase, base.data(), sizeof base) ||
@@ -100,6 +105,7 @@ void Controller::tickColors(const IMemory& mem, IMemoryWriter* writer) {
             for (size_t k = 0; k < want.size(); ++k) want[k] = (want[k] & 0x00FFFFFF) | (o.orig[k] & 0xFF000000);
         want = e.apply(want);
         if (base != want) writePalette(*writer, t.pal, kPalBase, base, want);
+        else if (theirs) ++peerShown_;  // 前に書いた色が、そのまま残っている
         // 画面に出ているほう。選んでいる部分は、しばらく光らせて場所が分かるようにする
         PaletteColors show = want;
         if (colorPage_ && i == colorTarget_ && colorFlash_ > 0 && colorFlash_ / 6 % 2 == 1) {

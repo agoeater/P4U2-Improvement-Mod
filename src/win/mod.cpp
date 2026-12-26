@@ -20,6 +20,7 @@
 #include "overlay.hpp"
 #include "pad.hpp"
 #include "restart.hpp"
+#include "room_ready.hpp"
 #include "updater.hpp"
 #include "ui.hpp"
 #include "../core/defaults.hpp"
@@ -68,13 +69,18 @@ struct Mod::Impl {
     bool ignoreGamePad = false;  // XInput のパッドはゲーム側の入力にも出るので、二重に数えない
     bool gamePadTried = false, threadLogged = false;
     int padRepeat = 0;
-    int skippedLogged = 0, onlineSkipLogged = 0;
+    int skippedLogged = 0, onlineSkipLogged = 0, delayRoundLogged = 0, joinLogged = 0, rematchLogged = 0;
+    bool delayFailLogged = false;
     std::string sceneMsg;
     float uiScale = 1.0f;
     UiTheme theme;
     UiAnim anim;
     SteamNet steam;
-    int shareLogged = 0;
+    float coverShown = 0;      // 「再戦」の画面の出方（0〜1）
+    std::string coverText;
+    int coverStage = 0;
+    int shareLogged = 0, shareNotes = 0;
+    std::string shareNoteLogged;
     PreviewData preview;        // メニューの絵（初めて開いたときに読む）
     bool previewTried = false;
     PreviewBuilder previewMaker;
@@ -135,6 +141,7 @@ struct Mod::Impl {
         if (!hasColors) colorText = "; " + std::string(tr("カラー編集で作った色。1 行が「キャラ番号.カラー番号.body（体）/ persona（ペルソナ）」の調整です")) + "\n[colors]\n[files]\n";
         ctl->loadColors(colorText);
         ctl->setShareTransport(&steam);
+        ctl->setNameOf([this](uint64_t id) { return steam.nameOf(id); });
         ctl->setPaletteSource([this](int c, int col, bool persona, PaletteColors& p) { return preview.palette(c, col, persona, p); });
         if (enabled && !blocked && settings.color.configured()) {
             std::vector<std::string> bad;
@@ -146,7 +153,8 @@ struct Mod::Impl {
         colorPending = false;
         bool hasLog = false;
         ctl->online().loadLog(readFileUtf8(dir + L"\\p4u2im_rank.csv", &hasLog));
-        skippedLogged = onlineSkipLogged = 0;
+        skippedLogged = onlineSkipLogged = delayRoundLogged = joinLogged = rematchLogged = 0;
+        delayFailLogged = false;
         sceneMsg.clear();
 
         keys.clear();
@@ -198,6 +206,7 @@ struct Mod::Impl {
         keys.bind(kMenuBase + static_cast<int>(MenuKey::Dot), VK_DECIMAL);
         keys.bind(kMenuBase + static_cast<int>(MenuKey::Enter), VK_RETURN);
         keys.bind(kMenuBase + static_cast<int>(MenuKey::Backspace), VK_BACK);
+        keys.bind(kMenuBase + static_cast<int>(MenuKey::K0), VK_ESCAPE);  // 1 つ戻る・閉じる。技の入力中は、文字を消さずにやめる
         // 矢印キーは位置合わせの操作と重なるので、メニューが開いている間だけ使う
         keys.bind(kArrowBase + 0, VK_UP);
         keys.bind(kArrowBase + 1, VK_DOWN);
@@ -207,7 +216,8 @@ struct Mod::Impl {
     }
 
     void menuKey(MenuKey k) {
-        if (ctl->updateOpen()) ctl->onUpdateKey(k, mem, &writer);
+        if (ctl->rematch().open()) ctl->onRematchKey(k, now());
+        else if (ctl->updateOpen()) ctl->onUpdateKey(k, mem, &writer);
         else if (ctl->toolsOpen()) ctl->onToolKey(k, mem, &writer);
         else if (ctl->scene().menuOpen()) ctl->onCharKey(k, mem, &writer);
         else ctl->onMenuKey(k);
@@ -243,9 +253,14 @@ struct Mod::Impl {
         } else if (ctl->anyMenuOpen()) {
             static constexpr struct { uint32_t bit; MenuKey key; } map[] = {
                 {1, MenuKey::Up}, {2, MenuKey::Down}, {4, MenuKey::Left}, {8, MenuKey::Right},
-                {0x0100, MenuKey::K7}, {0x0200, MenuKey::K9}, {0x1000, MenuKey::Enter}, {0x2000, MenuKey::Backspace}};
-            if (edge & 0x0020) ctl->switchMenu(mem);
-            else for (auto& m : map) if (act & m.bit) menuKey(m.key);
+                {0x0100, MenuKey::K7}, {0x0200, MenuKey::K9}, {0x1000, MenuKey::Enter}, {0x2000, MenuKey::Backspace},
+                {0x0010, MenuKey::K0}};  // START = 閉じる
+            if ((edge & 0x0020) && !ctl->rematch().open()) ctl->switchMenu(mem);
+            else for (auto& m : map) {
+                // 再戦の画面のボタンは、ゲームのメニューと同じ割り当てで rematch 側が読む
+                if (ctl->rematch().open() && ctl->rematch().confirm() && (m.bit & 0x3010)) continue;
+                if (act & m.bit) menuKey(m.key);
+            }
         } else if ((edge & 0x0020) && (ctl->replayTaking() || (ctl->perm().overlay && ctl->gameFrozen()))) {  // ポーズ中の BACK
             ctl->switchMenu(mem);
         }
@@ -299,13 +314,41 @@ struct Mod::Impl {
         setReservedKeys(own ? ownKeys : std::vector<int>{});
         const auto sink = ctl->replaySink();
         setInputSink(sink ? reinterpret_cast<uint16_t*>(static_cast<uintptr_t>(*sink)) : nullptr);
+        // 再戦。準備完了はゲームの関数で、結果の画面とキャラ選択は決定ボタンで進める
+        setAutoPress(ctl->rematch().press());
+        if (ctl->takeRoomReady()) {
+            const bool ok = gamePadThread() == GetCurrentThreadId() && pickRoomReady();
+            Log::line(ok ? tr("再戦: 準備完了を選びました") : tr("再戦: 準備完了を選べませんでした。手で選んでください"));
+        }
+        if (const int n = ctl->rematch().count(); n != rematchLogged) {
+            if (n > rematchLogged) Log::line(tr("再戦: 2 人とも再戦を選びました"));
+            rematchLogged = n;
+        }
         saveChanges(ctl->takeToolIni());
         saveMatches();
         saveFlow();
         tickBgm();
-        if (const int st = !ctl->share().connected() ? 0 : ctl->share().peerLook() ? 2 : 1; st != shareLogged) {
+        if (const int st = !ctl->share().connected() ? 0 : 1; st != shareLogged) {
             shareLogged = st;
-            if (st) Log::line(st == 1 ? tr("共有: 相手も同じ mod です") : tr("共有: 相手のカラーを受け取りました"));
+            if (st) Log::line(tr("共有: 相手も同じ mod です"));
+        }
+        if (const auto note = ctl->shareNote(); !note.empty() && note != shareNoteLogged && shareNotes < 200) {
+            shareNoteLogged = note;
+            ++shareNotes;
+            Log::line(note);
+        }
+        const auto& dl = ctl->netDelay();
+        if (dl.rounds() != delayRoundLogged) {
+            delayRoundLogged = dl.rounds();
+            if (dl.rounds() && dl.agreed()) Log::line(trf("入力遅延: ラウンド {0} は {1}F", dl.rounds(), delayFrames(dl.current())));
+        }
+        if (const int n = ctl->joins().joined(); n != joinLogged) {  // 名前は書かない
+            if (n > joinLogged) Log::line(tr("対戦中に、部屋へ誰かが入ってきました"));
+            joinLogged = n;
+        }
+        if (dl.failed() != delayFailLogged) {
+            delayFailLogged = dl.failed();
+            if (dl.failed()) Log::line(tr("入力遅延: 相手とそろわなかったので、この試合はゲームのまま（3F）に戻します"));
         }
         if (std::string made; previewMaker.tick(&made) && (made.empty() || !preview.load(std::move(made))))
             Log::line(tr("メニューの絵を作れませんでした。絵なしで続けます"));
@@ -429,10 +472,14 @@ struct Mod::Impl {
         }
         if (p.trainingWrites) {
             if (ctl->dummyConfig().configured()) hs.push_back({key(Action::ToggleDummy), tr("ダミー"), true, ctl->dummyOn()});
-            hs.push_back({key(Action::ToggleChar), tr("キャラ変更")});
+            if (!ctl->quickReady()) hs.push_back({key(Action::ToggleChar), tr("キャラ変更")});
             hs.push_back({key(Action::ToggleTools), tr("ツール")});
         } else if (ctl->settings().tools.enabled) {
             hs.push_back({key(Action::ToggleTools), tr("ツール")});
+        }
+        if (ctl->pauseUsable()) {
+            hs.push_back({key(Action::TogglePause), tr("一時停止"), true, ctl->paused()});
+            hs.push_back({key(Action::StepFrame), tr("コマ送り")});
         }
         if (ctl->quickReady()) hs.push_back({key(Action::ToggleChar), tr("トレーニングを始める")});
         hs.erase(std::remove_if(hs.begin(), hs.end(), [](const UiHint& h) { return h.key.empty(); }), hs.end());
@@ -499,10 +546,23 @@ struct Mod::Impl {
         const double t = now();
         const float dt = static_cast<float>(std::clamp(t - lastDraw, 0.0, 0.1));
         lastDraw = t;
-        const int open = ctl->updateOpen() ? 4 : ctl->scene().menuOpen() ? 1 : ctl->menuOpen() ? 2 : ctl->toolsOpen() ? 3 : 0;
+        const auto& rm = ctl->rematch();
+        coverShown = std::clamp(coverShown + (rm.cover() ? dt : -dt) * 6, 0.f, 1.f);
+        if (rm.cover()) { coverText = rm.notice(); coverStage = rm.stage(); }
+        if (coverShown > 0) drawRematchCover(overlay, coverText, coverStage, coverShown, t, w, h, s, theme);
+        drawJoins(overlay, ctl->joins().lines(), now(), w, s, theme);
+        if (coverShown < 0.5f || !ctl->rematch().cover()) drawNotice(overlay, ctl->rematch().notice(), static_cast<int>(ctl->joins().lines().size()), w, s, theme);
+        const int open = ctl->rematch().open() ? 5 : ctl->updateOpen() ? 4 : ctl->scene().menuOpen() ? 1 : ctl->menuOpen() ? 2 : ctl->toolsOpen() ? 3 : 0;
         if (open != menuShown) { anim.reset(); menuShown = open; }
-        if (!open) return;
-        auto win = open == 4 ? ctl->updateWindow() : open == 1 ? ctl->scene().menuWindow() : open == 2 ? ctl->menuWindow() : ctl->toolsWindow();
+        if (!open) {
+            if (!ctl->paused()) return;
+            std::vector<UiHint> hs;
+            if (const auto k = key(Action::TogglePause); !k.empty()) hs.push_back({k, tr("再開")});
+            if (const auto k = key(Action::StepFrame); !k.empty()) hs.push_back({k, tr("コマ送り")});
+            drawPauseBar(overlay, hs, w, h, s, theme);
+            return;
+        }
+        auto win = open == 5 ? ctl->rematch().window() : open == 4 ? ctl->updateWindow() : open == 1 ? ctl->scene().menuWindow() : open == 2 ? ctl->menuWindow() : ctl->toolsWindow();
         const bool pic = win.preview.chara >= 0;
         if (pic && !previewTried) {
             bool ok = false;

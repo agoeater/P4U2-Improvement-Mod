@@ -118,7 +118,7 @@ UiWindow Controller::updateWindow() const {
         if (r.id != Up::None) r.row.selected = n++ == updateRow_;
         w.rows.push_back(std::move(r.row));
     }
-    w.hints = {{"↑↓", tr("選ぶ")}, {"A / Enter", tr("決定")}, {"B / Backspace", tr("閉じる")}};
+    w.hints = {{"↑↓", tr("選ぶ")}, {"A / Enter", tr("決定")}, {"B / Esc", tr("閉じる")}};
     return w;
 }
 

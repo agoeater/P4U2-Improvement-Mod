@@ -28,9 +28,11 @@ Code: [src/win/steam_net.cpp](src/win/steam_net.cpp) (sending and receiving), [s
   chosen in-game song. Your own music files and their names are never sent.
 - If you turned on skipping the versus screen (`card_skip` under `[online]`, off by default), it also sends one small
   number: whether you want to skip, and whether your game has finished loading.
+- The same goes for the input delay (`input_delay`, game default at first) and rematches (`rematch`, off by default): the
+  frames you picked and whether they are in use, and your answer to "Rematch?", are sent as small numbers.
 - The opponent's Steam ID is read from the game and used only as the address. It is not shown, logged or saved.
 - It is **on by default**. To turn it off, use `TAB` > "Sharing", or set `share = off` under `[online]` in `p4u2im.ini`.
-  With sharing off and the versus screen skip off, nothing is sent or read.
+  With sharing, the versus screen skip, the input delay and rematches all off, nothing is sent or read.
 
 How received messages are handled:
 
@@ -38,8 +40,18 @@ How received messages are handled:
 - Messages over 2,048 bytes, with the wrong header or version, or with a length that doesn't match are ignored.
   At most 2,000 messages are handled per match.
 - Character, color and table numbers are range-checked before use.
-- The content is only ever used as colors, as a song number or as the versus screen signal. It is never used as code, text or a file path, and it is
-  not written to disk. A song you don't own is not played.
+- The content is only ever used as colors, as a song number, or as the versus screen, input delay and rematch signals. It is
+  never used as code, text or a file path. Colors and signals are not written to disk; the log only notes things like the
+  character and color number, the song and the agreed delay. A song you don't own is not played.
+
+## Names of people who join your room
+
+Code: [src/core/join_notice.cpp](src/core/join_notice.cpp), and `nameOf` in [src/win/steam_net.cpp](src/win/steam_net.cpp).
+
+- During a Player Match, the mod reads the game's list of people in the room. When someone new appears, it asks Steam (on
+  your PC) for that person's display name and shows it with their ping for a few seconds.
+- The name and ID are only used for the notice. They are not saved, logged or sent. The log only says that someone joined.
+- It is **on by default**. To turn it off, use `TAB` > "Join notice", or set `join_notice = false` under `[online]`.
 
 ## Network: checking for updates
 
@@ -96,8 +108,14 @@ Code: `src/win/mod.cpp`, `src/win/log.cpp`, `src/win/preview_build.cpp`, `src/co
   (`src/win/memory.cpp`).
 - To change the music and load its own menu pictures, it calls a few of the game's functions, after checking that their
   first bytes are as expected (`src/win/jukebox.cpp`, `src/win/game_files.cpp`).
-- "Start training" in the main menu writes your choices to the game's own match settings and asks the game to move on to
-  the match. It works only in the offline main menu (`quickReady` and `startQuick` in `src/core/scene_control.cpp`).
+- "Start training" writes your choices to the game's own match settings and asks the game to move on to the match. It works
+  only on the title screen, in the offline main menu and in training character select (`quickReady` and `startQuick` in `src/core/scene_control.cpp`).
+- In Player Match rooms with just two people, and only if both players turned the option on:
+  - **Input delay** writes the agreed number to the game's input counters at the start of each round, before any input is
+    stored (`src/core/net_delay.cpp`). If the two sides don't match, the rest of the match uses the game's own 3 frames.
+  - **Rematch** calls the game's own function for choosing "Ready" in the room (`src/win/room_ready.cpp`), and presses
+    Confirm or a direction for you on the results screen and in character select (`src/core/rematch.cpp`). It never
+    presses anything during a match.
 - A gate decides what is allowed in each mode. If the mode can't be read or isn't on the list, features that affect a
   match stay off (`src/core/mode_gate.cpp`). In online matches, colors are written only after checking that the color
   data is outside the memory the game synchronizes between players (`outsideSync` in `src/core/controller_color.cpp`).
@@ -128,10 +146,10 @@ If you'd rather not run it, copy `d3d9.dll` by hand.
 ## Checking it yourself
 
 - **The safest way is to build it from this source** (see [README.md](README.md#build-it-yourself)) and use your own `d3d9.dll`.
-- To check the release file: the `d3d9.dll` in the v19 release was compared with one built from this source using MSVC
-  19.44.35230. Only 18 of its 1,419,264 bytes differed: two compiler-made names that depend on the folder the source is in,
-  and the build time stored in the file. SHA-256 of the `d3d9.dll` in v19 (the same file is in the zip and on its own):
-  `3d36d3870e633448fe2d5b9dddfba5de04f4ba3d3344f0de37ba6ff31a7f27ed`
+- To check the release file: the `d3d9.dll` in the v20 release was compared with one built from this source using MSVC
+  19.44.35230. Only 16 of its 1,510,400 bytes differed: two compiler-made names that depend on the folder the source is in,
+  and the build time stored in the file. SHA-256 of the `d3d9.dll` in v20 (the same file is in the zip and on its own):
+  `c356c29e6f7bec4992d0f6524dde217f3653d1bbe7d0e3dc9b19a3a8782a38c9`
 - To list every place that sends data, starts a program, loads a DLL or writes a file:
 
 ```sh

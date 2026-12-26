@@ -9,8 +9,9 @@ namespace p4im {
 namespace {
 constexpr char kMagic[4] = {'P', '4', 'I', 'M'};
 constexpr uint8_t kVersion = 1;
-enum : uint8_t { kHello = 1, kWelcome, kLook, kPalette, kBgm, kCard };
-constexpr int kHelloTries = 5, kMaxLooks = 30, kMaxReceived = 2000, kPerTick = 16, kColorMax = 32, kMaxCards = 60;
+enum : uint8_t { kHello = 1, kWelcome, kLook, kPalette, kBgm, kCard, kDelay, kDelayRound, kRematch };
+constexpr int kHelloTries = 5, kMaxLooks = 30, kMaxReceived = 2000, kPerTick = 16, kColorMax = 32, kMaxCards = 60, kMaxDelays = 1000;
+constexpr size_t kMaxQueue = 16;
 constexpr double kLookGap = 2, kPieceGap = 0.1;  // 対戦の通信をふさがないよう、1 KB ずつ間を空けて送る
 
 template <typename T>
@@ -40,7 +41,7 @@ void Share::handle(const std::string& b, double) {
         case kHello:  // 相手が始め直したときも来るので、もう一度全部送る
             if (n) return;
             modded_ = welcomeDue_ = lookDue_ = bgmDue_ = true;
-            card_ = cardSent_ = 0;
+            card_ = cardSent_ = rematch_ = rematchSent_ = 0;
             break;
         case kWelcome:
             if (n || modded_) return;
@@ -77,12 +78,54 @@ void Share::handle(const std::string& b, double) {
             card_ = v <= 2 ? v : 0;
             break;
         }
+        case kRematch: {
+            if (n != 1) return;
+            const int v = get<uint8_t>(b, 8);
+            rematch_ = v <= 3 ? v : 0;
+            break;
+        }
+        case kDelay:
+            if (n != 4 || notes_.size() >= kMaxQueue) return;
+            notes_.push_back({get<uint8_t>(b, 8), get<uint8_t>(b, 9), get<uint8_t>(b, 10), get<uint8_t>(b, 11)});
+            break;
+        case kDelayRound:
+            if (n != 3 || rounds_.size() >= kMaxQueue) return;
+            rounds_.push_back({get<uint8_t>(b, 8), get<uint8_t>(b, 9), get<uint8_t>(b, 10)});
+            break;
         default: return;
     }
     if (coming_ && comingMask_ == 0) { look_ = std::move(coming_); coming_.reset(); }  // 全部そろってから使う
 }
 
-void Share::tick(double now, ShareTransport& net, uint64_t peer, const ShareLook* mine, int bgm, int card) {
+void Share::postDelay(const DelayNote& n) {
+    if (!modded_ || out_.size() >= kMaxQueue) return;
+    std::string s;
+    for (uint8_t v : {n.nonce, n.want, n.seenNonce, n.seenWant}) put(s, v);
+    out_.push_back(message(kDelay, s));
+}
+
+void Share::postDelayRound(const DelayRound& r) {
+    if (!modded_ || out_.size() >= kMaxQueue) return;
+    std::string s;
+    for (uint8_t v : {r.nonce, r.round, r.value}) put(s, v);
+    out_.push_back(message(kDelayRound, s));
+}
+
+std::optional<DelayNote> Share::takeDelay() {
+    if (notes_.empty()) return std::nullopt;
+    const auto n = notes_.front();
+    notes_.pop_front();
+    return n;
+}
+
+std::optional<DelayRound> Share::takeDelayRound() {
+    if (rounds_.empty()) return std::nullopt;
+    const auto r = rounds_.front();
+    rounds_.pop_front();
+    return r;
+}
+
+void Share::tick(double now, ShareTransport& net, uint64_t peer, const ShareLook* mine, int bgm, int card, int rematch) {
     if (peer != peer_) { reset(); peer_ = peer; }
     if (!peer) return;
     uint64_t from = 0;
@@ -100,9 +143,14 @@ void Share::tick(double now, ShareTransport& net, uint64_t peer, const ShareLook
         nextWelcome_ = now + 1;
         welcomeDue_ = !net.send(peer_, message(kWelcome));
     }
+    while (!out_.empty() && delays_ < kMaxDelays && net.send(peer_, out_.front())) { out_.pop_front(); ++delays_; }  // 順番を変えずに送る
     if (card != cardSent_ && cards_ < kMaxCards && now >= nextCard_) {  // 待たせないよう、ほかのものより先に送る
         nextCard_ = now + kPieceGap;
         if (net.send(peer_, message(kCard, std::string(1, static_cast<char>(card))))) { cardSent_ = card; ++cards_; nextCard_ = now; }
+    }
+    if (rematch != rematchSent_ && rematches_ < kMaxCards && now >= nextRematch_) {
+        nextRematch_ = now + kPieceGap;
+        if (net.send(peer_, message(kRematch, std::string(1, static_cast<char>(rematch))))) { rematchSent_ = rematch; ++rematches_; nextRematch_ = now; }
     }
     if (bgm != bgmSent_) bgmDue_ = true;
     if (bgmDue_ && now >= nextPiece_) {

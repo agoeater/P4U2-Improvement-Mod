@@ -1,4 +1,4 @@
-﻿P4U2 Improvement Mod  v18
+﻿P4U2 Improvement Mod  v20
 Para a versão Steam de Persona 4 Arena Ultimax (não oficial)
 
 == Leia antes de usar ==
@@ -31,15 +31,17 @@ F6  Salvar estado           F7  Carregar estado       F8  Pausar
 F9  Avançar frame           F10 Recarregar ajustes    F11 Ações do boneco
 DELETE  Zerar o dano                                  TAB  Ferramentas
 HOME  Trocar personagem, cor, cenário e música
+Durante a pausa com F8, uma barra embaixo mostra as teclas para retomar e avançar.
 No controle ou arcade stick, pause o jogo no Modo Treino ou em um replay e pressione SELECT (BACK) para abrir os
 menus. Pressione de novo para alternar entre eles.
+Feche um menu com Esc (START no controle) ou com a mesma tecla que o abriu. Em Ações do boneco, B / Backspace remove a ação.
 As ferramentas (TAB) abrem em qualquer lugar, até em menus e partidas, e mostram só o que funciona ali.
 Essas teclas não chegam ao jogo (por padrão o jogo também usa TAB como START; mude em [keys] se precisar).
 
 == Recursos ==
 - Hitboxes, medidor de frames, vantagem, dano e redução de combo (Treino, replays, versus offline)
 - Trocar personagem, cor, Persona, óculos, cenário e música sem sair do Modo Treino, com prévia
-- Ações do boneco: golpes ao levantar, após defender e após ser atingido, e Burst durante o hitstun
+- Ações do boneco: golpes ao levantar, após defender e após ser atingido, incluindo os Bursts
 - Exibição das hitboxes: em TAB > "Hitboxes", pressione Enter para mostrar ou ocultar, um a um, hurtboxes, caixas de ataque,
   caixas de colisão, alcance de agarrão, a cruz nos pés e cada lado (1P, 2P). Dá para mudar a borda e a opacidade.
 - Ferramentas: pausa e avanço de frame, estados salvos (4), salvar e editar gravações do boneco, voltar um replay e
@@ -47,9 +49,9 @@ Essas teclas não chegam ao jogo (por padrão o jogo também usa TAB como START;
   reiniciar o jogo
 - Pular a tela de versus com um botão (offline)
 - Evolução do seu grau, cor e PSR online, além de ping e rollback durante as partidas
-- Iniciar o treino pelo menu principal: pressione HOME, escolha personagens, cenário, música e o lado a controlar (1P
-  ou 2P) e comece direto. O mod lembra a última configuração, então basta HOME e confirmar. Na primeira vez, entre uma
-  vez no Modo Treino do jeito normal.
+- Iniciar o treino pelo título, pelo menu principal ou pela seleção de personagens do treino: pressione HOME, escolha personagens, cenário, música e
+  o lado a controlar (1P ou 2P) e comece direto. O mod lembra a última configuração, então basta HOME e confirmar. Na
+  primeira vez, entre uma vez no Modo Treino do jeito normal.
 - A linha de redução também mostra a taxa de combo de cada personagem, o tipo Sombra (90%) e o rival desperto
   (62.5%)
 As imagens do menu HOME são criadas a partir dos arquivos do seu próprio jogo na primeira vez que você o abre.
@@ -68,22 +70,41 @@ As imagens do menu HOME são criadas a partir dos arquivos do seu próprio jogo 
   uma vez).
 - Eles são copiados para a pasta p4u2im_music e aparecem depois das músicas do jogo em "Música". Onde dá para trocar a
   música, ela já começa a tocar. Você também pode pôr arquivos nessa pasta e reabrir o TAB. Para remover, apague-os ali.
+- Também dá para adicionar músicas na tela de título e no menu principal.
+- A música escolhida no treino é lembrada e toca sempre que você entra no treino. Também dá para escolher em HOME >
+  "Música". Para parar, escolha uma música do jogo.
 - Para partidas online, escolha em "Música online".
 - Até 20 minutos por música. O volume é ajustado ao das músicas do jogo, elas se repetem do início e a opção de
   volume de BGM do jogo vale para elas.
 - Suas músicas tocam só para você. Nem o arquivo nem o nome são enviados ao adversário.
 
 == Online ==
-Em partidas online, o mod muda só as cores que você vê e a música que você ouve (e a duração da tela de versus, se você ligar
-essa opção abaixo). Ele não mexe na partida.
+Em partidas online, o mod muda só as cores que você vê e a música que você ouve. A duração da tela de versus, o atraso de
+entrada e a revanche automática só mudam se você ligar essas opções abaixo.
 - Compartilhar: com um adversário que tem o mesmo mod, vocês trocam as cores e a "Música online" escolhida no TAB. Se os
   dois escolheram, toca a do jogador 1. Músicas que você não tem não tocam. No TAB, dá para deixar só cores ou desligar.
 - Para isso, o mod envia ao adversário uma única mensagem curta dizendo que você usa o mod. O ID Steam dele serve só como
-  endereço; nomes e IDs nunca são mostrados nem salvos. Com "Compartilhar" em Não e "Tela de versus" em Mostrar,
-  nada é enviado.
+  endereço; o nome e o ID dele nunca são mostrados nem salvos. Com "Compartilhar" em Não e "Tela de versus" em Mostrar, "Atraso de entrada" no padrão
+  e "Revanche" em Não usar, nada é enviado.
 - Tela de versus (desligado por padrão, experimental): escolha Pular no TAB para pular a tela automaticamente. Só funciona em
   partidas de jogadores com só duas pessoas na sala, quando o adversário também usa a v18 ou mais nova em Pular. Os dois
   avançam juntos quando ambos terminam de carregar.
+- Atraso de entrada (no início, o padrão do jogo; experimental): o jogo usa sempre 3 quadros, seja qual for a conexão. No TAB
+  dá para escolher de 0 a 6. Só funciona em partidas de jogadores com só duas pessoas na sala, quando o adversário também
+  escolheu um valor com a v20 ou mais nova. Os dois usam o valor maior. Escolha antes de sair da seleção de personagens. Um
+  valor menor responde mais rápido, mas dá mais rollback aos dois.
+  Regra prática: 1 quadro para cada 60 ms de ping (60 ms = 1, 120 ms = 2, 180 ms = 3). Se notar rollback, aumente mais um.
+- Revanche (desligado por padrão, experimental): com "Perguntar após a partida" no TAB, a tela de resultado pergunta "Revanche?".
+  Só funciona em partidas de jogadores com só duas pessoas na sala, quando o adversário também ligou a opção com a v20 ou mais
+  nova. Se os dois escolherem "Sim", o mod passa a tela de resultado, marca "pronto" na sala e confirma o mesmo personagem e a
+  mesma cor na seleção, atrás de uma tela "Revanche". Escolha "Sim, e salvar o replay" para guardar o replay (só "Sim" não
+  salva). Confirmar e Cancelar são os mesmos botões dos menus do jogo. Para assumir o controle, aperte Cancelar na sala, ou uma
+  direção ou qualquer botão que não seja Confirmar na seleção. Não funciona em partidas ranqueadas nem em salas com três ou mais
+  pessoas.
+- Aviso de entrada (ligado por padrão, experimental): quando alguém entra na sala durante uma partida de jogadores, o nome e o
+  ping até o anfitrião aparecem por alguns segundos no alto da tela (o ping até você, se você for o anfitrião). O mod só lê
+  valores que o jogo já tem e não afeta a partida. O nome só é mostrado; nunca é salvo nem enviado. Para desligar, use
+  "Aviso de entrada" no TAB.
 Não há garantia oficial de que seja permitido jogar online com um mod instalado. Na dúvida, remova-o antes.
 Durante a partida, F4 alterna: oculta o gráfico no canto inferior direito > oculta tudo > mostra tudo.
 

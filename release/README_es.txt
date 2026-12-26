@@ -1,4 +1,4 @@
-﻿P4U2 Improvement Mod  v18
+﻿P4U2 Improvement Mod  v20
 Para la versión de Steam de Persona 4 Arena Ultimax (no oficial)
 
 == Lee esto primero ==
@@ -31,15 +31,17 @@ F6  Guardar estado          F7  Cargar estado         F8  Pausa
 F9  Avanzar frame           F10 Recargar ajustes      F11 Acciones del muñeco
 DELETE  Poner a cero el daño                          TAB  Herramientas
 HOME  Cambiar personaje, color, escenario y música
+Mientras está en pausa con F8, una barra abajo muestra las teclas para reanudar y avanzar.
 Con mando o arcade stick, pausa el juego en Entrenamiento o en una repetición y pulsa SELECT (BACK) para abrir los
 menús. Púlsalo otra vez para pasar de uno a otro.
+Cierra un menú con Esc (START en el mando) o con la misma tecla que lo abrió. En Acciones del muñeco, B / Backspace quita la acción.
 Las herramientas (TAB) se abren en cualquier lugar, también en menús y combates, y muestran solo lo que funciona ahí.
 Estas teclas no llegan al juego (por defecto el juego también usa TAB como START; cámbialo en [keys] si lo necesitas).
 
 == Funciones ==
 - Hitboxes, medidor de frames, ventaja, daño y reducción de combo (Entrenamiento, repeticiones, versus sin conexión)
 - Cambiar personaje, color, Persona, gafas, escenario y música sin salir de Entrenamiento, con vista previa
-- Acciones del muñeco: golpes al levantarse, tras bloquear y tras recibir un golpe, y Burst durante el hitstun
+- Acciones del muñeco: golpes al levantarse, tras bloquear y tras recibir un golpe, incluidos los Burst
 - Hitboxes: en TAB > "Hitboxes", pulsa Enter para mostrar u ocultar por separado hurtboxes, cajas de ataque, cajas de
   colisión, alcance de agarre, la cruz en los pies y cada lado (1P, 2P). También puedes cambiar el borde y la opacidad.
 - Herramientas: pausa y avance de frame, estados guardados (4), guardar y editar grabaciones del muñeco, retroceder una
@@ -47,9 +49,9 @@ Estas teclas no llegan al juego (por defecto el juego también usa TAB como STAR
   V-Sync, reiniciar el juego
 - Saltar la pantalla de versus con un botón (sin conexión)
 - Evolución de tu grado, color y PSR en línea, además de ping y rollback durante los combates
-- Empezar el entrenamiento desde el menú principal: pulsa HOME, elige personajes, escenario, música y el lado a
-  controlar (1P o 2P) y empieza directamente. Recuerda la última configuración, así que basta con HOME y confirmar. La
-  primera vez, entra una vez en Entrenamiento de la forma normal.
+- Empezar el entrenamiento desde el título, el menú principal o la selección de personaje del entrenamiento: pulsa HOME, elige personajes, escenario,
+  música y el lado a controlar (1P o 2P) y empieza directamente. Recuerda la última configuración, así que basta con
+  HOME y confirmar. La primera vez, entra una vez en Entrenamiento de la forma normal.
 - La línea de reducción también muestra la tasa de combo de cada personaje, el tipo Sombra (90%) y al rival despierto
   (62.5%)
 Las imágenes del menú HOME se crean con los archivos de tu propio juego la primera vez que lo abres.
@@ -70,22 +72,41 @@ Las imágenes del menú HOME se crean con los archivos de tu propio juego la pri
 - Se copian a la carpeta p4u2im_music y salen después de las canciones del juego en "Música". Donde se puede cambiar la
   música, empieza a sonar enseguida. También puedes poner archivos en esa carpeta y volver a abrir TAB. Para quitarlos,
   bórralos de ahí.
+- También puedes añadir música en la pantalla de título y en el menú principal.
+- La canción que elijas en el entrenamiento se recuerda y suena cada vez que entras. También puedes elegirla en HOME >
+  "Música". Para quitarla, elige una canción del juego.
 - Para combates en línea, usa "Música online".
 - Hasta 20 minutos por canción. El volumen se ajusta al de la música del juego, se repiten desde el principio y les
   afecta el volumen de BGM del juego.
 - Solo las oyes tú. Al rival no se le envía ni el archivo ni el nombre.
 
 == En línea ==
-En los combates en línea, el mod solo cambia los colores que ves y la música que oyes (y la duración de la pantalla versus, si
-activas esa opción abajo). No toca el combate.
+En los combates en línea, el mod solo cambia los colores que ves y la música que oyes. La duración de la pantalla versus, el
+retardo de entrada y la revancha automática solo cambian si los activas abajo.
 - Compartir: con un rival que tiene el mismo mod, se intercambian los colores y la "Música online" elegida en TAB. Si ambos
   eligieron, suena la del jugador 1. Las canciones que no tienes no suenan. En TAB puedes dejar solo colores o apagarlo.
 - Para ello, el mod envía al rival un único mensaje corto que dice que usas el mod. Su ID de Steam solo sirve de dirección;
-  los nombres e ID nunca se muestran ni se guardan. Con "Compartir" en No y "Pantalla versus" en Mostrar,
-  no se envía nada.
+  su nombre y su ID nunca se muestran ni se guardan. Con "Compartir" en No y "Pantalla versus" en Mostrar, "Retardo de entrada" por defecto
+  y "Revancha" en No usar, no se envía nada.
 - Pantalla versus (apagado por defecto, experimental): elige Saltar en TAB para saltarla automáticamente. Solo funciona en
   combates de jugadores con solo dos personas en la sala, cuando el rival también usa la v18 o posterior en Saltar. Los dos
   avanzan a la vez cuando ambos terminan de cargar.
+- Retardo de entrada (por defecto el del juego, experimental): el juego usa siempre 3 fotogramas, sea cual sea la conexión. En
+  TAB puedes elegir de 0 a 6. Solo funciona en combates de jugadores con solo dos personas en la sala, cuando el rival también
+  eligió un valor con la v20 o posterior. Ambos usan el valor mayor. Elígelo antes de salir de la selección de personaje. Un
+  valor menor responde antes, pero da más rollback a los dos.
+  Regla práctica: 1 fotograma por cada 60 ms de ping (60 ms = 1, 120 ms = 2, 180 ms = 3). Si notas rollback, sube uno más.
+- Revancha (apagado por defecto, experimental): con "Preguntar tras el combate" en TAB, la pantalla de resultados pregunta
+  "¿Revancha?". Solo funciona en combates de jugadores con solo dos personas en la sala, cuando el rival también lo tiene activado
+  con la v20 o posterior. Si ambos eligen "Sí", el mod avanza la pantalla de resultados, marca "listo" en la sala y confirma el
+  mismo personaje y color en la selección, detrás de una pantalla de "Revancha". Elige "Sí, y guardar la repetición" para
+  conservarla ("Sí" sola no la guarda). Confirmar y Cancelar son los mismos botones que en los menús del juego. Para tomar el
+  control, pulsa Cancelar en la sala, o una dirección o cualquier botón que no sea Confirmar en la selección. No funciona en
+  combates clasificatorios ni en salas con tres o más personas.
+- Aviso de entrada (activado por defecto, experimental): cuando alguien entra en la sala durante un combate de jugadores, su
+  nombre y su ping con el anfitrión aparecen unos segundos en la parte superior (el ping contigo, si eres el anfitrión). El mod
+  solo lee valores que el juego ya tiene y no afecta al combate. El nombre solo se muestra; nunca se guarda ni se envía. Se
+  desactiva con "Aviso de entrada" en TAB.
 No hay garantía oficial de que se permita jugar en línea con un mod instalado. Si tienes dudas, quítalo antes.
 Durante el combate, F4 alterna: oculta el gráfico de abajo a la derecha > oculta todo > muestra todo.
 

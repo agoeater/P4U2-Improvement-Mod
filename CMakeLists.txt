@@ -26,6 +26,9 @@ add_library(p4im_core STATIC
   src/core/online.cpp
   src/core/flow_log.cpp
   src/core/share.cpp
+  src/core/net_delay.cpp
+  src/core/join_notice.cpp
+  src/core/rematch.cpp
   src/core/bgm_pack.cpp
   src/core/music_files.cpp
   src/core/hitbox.cpp
@@ -72,6 +75,7 @@ if(WIN32)
     src/win/updater.cpp
     src/win/game_files.cpp
     src/win/jukebox.cpp
+    src/win/room_ready.cpp
     src/win/steam_net.cpp
     src/win/music_decode.cpp
     src/win/music_picker.cpp

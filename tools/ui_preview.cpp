@@ -83,7 +83,7 @@ int wmain(int argc, wchar_t** argv) {
     FakeMemory m;
     for (int i = 0; i < 0xC00; i += 4) m.set<int32_t>(G + i, 0);
     for (int i = 0; i < 0x800; i += 4) m.set<int32_t>(S + i, 0);
-    m.set<int32_t>(G + 0x90, 9);
+    m.set<int32_t>(G + 0x90, 9); m.set<int32_t>(G + 0x94, 12);
     m.set<int32_t>(G + 0x454, 0); m.set<int32_t>(G + 0x460, 4); m.set<int32_t>(G + 0x464, 4); m.set<int32_t>(G + 0x468, 4); m.set<int32_t>(G + 0x46C, -1);
     m.set<int32_t>(G + 0x47C, 16); m.set<int32_t>(G + 0x488, 27); m.set<int32_t>(G + 0x494, 14);
     m.set<int32_t>(G + 0x4A8, 12); m.set<int32_t>(G + 0x4AC, 81);
@@ -103,8 +103,11 @@ int wmain(int argc, wchar_t** argv) {
 
     DummyConfig dc;
     dc.playState = dc.playSlot = dc.recordData = AddrExpr::parse("$main+0x10");
-    dc.wakeup.commands = {{"623C", 70}, {"2A", 30}};
-    dc.guard.slots = {{1, 1}};
+    dc.wakeup.commands = {{"BURST", 100}};
+    dc.hit.commands = {{"ACD", 50}, {"2AC", 50}};
+    dc.guard.slots.clear();
+    dc.guard.commands = {{"BURST", 1}};
+
     dc.wakeup.chance = 80;
     bool on = true;
     DummyMenu dm;
@@ -202,6 +205,14 @@ int wmain(int argc, wchar_t** argv) {
         if (!saveBmp(dev, out + L"\\" + name)) ++ng;
     };
     auto common = [&](int w, int h) { drawFrameMeter(o, fm, w, h, s); drawPanel(o, p, 10 * s, 10 * s, s, theme); };
+    shot(L"pause.bmp", [&](int w, int h) {
+        UiWindow q = p;
+        q.hints.push_back({"F8", tr("一時停止"), true, true});
+        q.hints.push_back({"F9", tr("コマ送り")});
+        drawFrameMeter(o, fm, w, h, s);
+        drawPanel(o, q, 10 * s, 10 * s, s, theme);
+        drawPauseBar(o, {{"F8", tr("再開")}, {"F9", tr("コマ送り")}}, w, h, s, theme);
+    });
     shot(L"chara.bmp", [&](int w, int h) { common(w, h); UiAnim a; a.shown = 1; drawMenu(o, sc.menuWindow(), w, h, s, theme, a, 0.1f, &pd); });
     // いろいろなキャラと色（キャラ, 色, ペルソナ色, フラグ 4 = シャドウ, メガネ, ステージ, 曲）
     static const int cases[][7] = {{4, 0, 5, 4, 2, 20, 134}, {12, 3, 3, 0, -1, 32, 46}, {18, 1, 9, 4, 7, 17, 137}, {8, 27, 0, 0, 12, 22, 121},
@@ -241,10 +252,50 @@ int wmain(int argc, wchar_t** argv) {
     for (uint32_t g : {0u, 2u, 0u, 4u, 6u, 0x4006u}) dm.capture(g, dc);
     shot(L"dummy_edit.bmp", [&](int w, int h) { common(w, h); UiAnim a; a.shown = 1; drawMenu(o, dm.window(dc, on), w, h, s, theme, a, 0.1f); });
     dm.capture(0, dc);
-    dc.burst = 70;
+    dc.hit.commands = {{"BURST", 1}};
     for (int i = 0; i < 15; ++i) dm.handle(MenuKey::Down, dc, on);
     shot(L"dummy_burst.bmp", [&](int w, int h) { common(w, h); UiAnim a; a.shown = 1; drawMenu(o, dm.window(dc, on), w, h, s, theme, a, 0.1f); });
     shot(L"online_battle.bmp", [&](int w, int h) { drawPanel(o, oc.panelWindow(), 10 * s, 10 * s, s, theme); drawNetGraph(o, oc.net(), w, h, s); });
+    shot(L"join.bmp", [&](int w, int h) {
+        drawNetGraph(o, oc.net(), w, h, s);
+        drawJoins(o, {{"Player123", 45, false, false, 0}, {"\xE7\x95\xAA\xE9\x95\xB7", -1, false, false, 0}, {"", 230, true, false, 0}}, 10, w, s, theme);
+    });
+    {   // 再戦（部屋に 2 人いる偽のメモリ）
+        constexpr uint64_t R = 0x150000000ull, Q = 0x151000000ull;
+        FakeMemory rm;
+        for (int i = 0; i < 0x700; ++i) rm.set<uint8_t>(R + 0x18400 + i, 0);
+        for (int i = 0; i < 0x100; ++i) rm.set<uint8_t>(Q + i, 0);
+        rm.set<int32_t>(R + 0x18430, 1); rm.set<uint8_t>(R + 0x18468, 2); rm.set<uint64_t>(R + 0x18978, R + 0x18478);
+        rm.set<uint16_t>(R + 0x18478 + 2, 2); rm.set<uint16_t>(R + 0x18518 + 2, 2); rm.set<uint64_t>(R + 0x18518 + 8, 77);
+        rm.set<int32_t>(Q, 7); rm.set<int32_t>(Q + 4, 0x53);
+        Rematch::Where at;
+        at.room = AddrExpr::parse("0x150000000"); at.match = at.select = AddrExpr::parse("0x151000000");
+        Rematch r;
+        Rematch::In in;
+        in.on = in.usable = true; in.scene = 0x1C; in.peerSays = in.sent = 1; in.peer = 77;
+        r.tick(rm, at, in);
+        auto menu = [&](const wchar_t* n) { shot(n, [&](int w, int h) { UiAnim a; a.shown = 1; drawMenu(o, r.window(), w, h, s, theme, a, 0.1f); }); };
+        auto line = [&](const wchar_t* n) { shot(n, [&](int w, int) { drawNotice(o, r.notice(), 0, w, s, theme); }); };
+        in.now = 1; r.tick(rm, at, in);
+        menu(L"rematch_ask.bmp");
+        in.peerSays = 2; r.tick(rm, at, in);
+        menu(L"rematch_peer.bmp");
+        r.onKey(MenuKey::Enter, 1);
+        menu(L"rematch_wait.bmp");
+        in.sent = 2; r.tick(rm, at, in);
+        line(L"rematch_go.bmp");
+        at.popup = AddrExpr::parse("0x152000000");
+        for (int i = 0; i < 9; ++i) rm.set<char>(0x152000020 + i, "RSLTPOP_"[i]);
+        shot(L"rematch_cover0.bmp", [&](int w, int h) { drawRematchCover(o, r.notice(), r.stage(), 1, 0, w, h, s, theme); });
+        rm.set<int32_t>(0x152000230, 1); in.now += 0.1; r.tick(rm, at, in);
+        line(L"rematch_save.bmp");
+        rm.set<int32_t>(0x152000230, 0);
+        in.usable = false; in.scene = 0x19; rm.set<int32_t>(Q + 4, 0x4F); r.tick(rm, at, in);
+        line(L"rematch_room.bmp");
+        in.scene = 7; r.tick(rm, at, in);
+        line(L"rematch_select.bmp");
+        shot(L"rematch_cover3.bmp", [&](int w, int h) { drawRematchCover(o, r.notice(), r.stage(), 1, 0, w, h, s, theme); });
+    }
     shot(L"blocked.bmp", [&](int, int) { drawPanel(o, blocked, 10 * s, 10 * s, s, theme); });
     shot(L"online_first.bmp", [&](int w, int h) { drawOnlineCard(o, first.online().card(), w, h, s, theme); });
     shot(L"online_menu.bmp", [&](int w, int h) { drawOnlineCard(o, oc.online().card(), w, h, s, theme); });
@@ -305,6 +356,8 @@ int wmain(int argc, wchar_t** argv) {
             std::printf("行がありません: %s\n", label);
             ++ng;
         };
+        press(tr("入力遅延"));
+        page(L"tools_delay.bmp");
         press(tr("判定"));
         for (int i = 0; i < 4; ++i) c.onToolKey(MenuKey::Down, t, &t);
         c.onToolKey(MenuKey::Right, t, &t);

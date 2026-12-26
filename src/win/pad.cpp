@@ -35,6 +35,12 @@ std::atomic<bool> g_otherDrain{false}, g_otherHeld{false};
 std::atomic<void*> g_otherSelf[std::size(kOther)][2];
 std::atomic<uint32_t> g_otherBits[std::size(kOther)][2];
 std::atomic<uint16_t*> g_sink{nullptr};
+std::atomic<uint32_t> g_autoBit{0};
+std::atomic<uint64_t> g_autoUntil{0};   // この時刻まで g_autoBit を押していることにする
+bool autoPressed(uint32_t idx) {
+    const uint64_t t = idx < 32 && (g_autoBit.load() >> idx & 1) ? g_autoUntil.load() : 0;
+    return t && GetTickCount64() < t;
+}
 constexpr uint32_t kLastButton = 25;  // SELECT。ここまで読んだら 1 台ぶんがそろう
 void writeSink(uint32_t idx);
 
@@ -67,6 +73,7 @@ uint32_t hookOther(void* self, uint32_t idx) {
         if (r) g_otherHeld = true;
         return 0;
     }
+    if constexpr (N == kKeyboard) { if (autoPressed(idx)) return 1; }
     return r;
 }
 
@@ -122,6 +129,7 @@ uint32_t hookPadRead(void* self, uint32_t idx) {
         if (gameHeld() == 0) g_gameDrain = false;
         else return 0;
     }
+    if (autoPressed(idx)) return 1;
     return r;
 }
 }  // namespace
@@ -176,6 +184,11 @@ uint32_t keyboardGameBits() {
 }
 
 void setInputSink(uint16_t* p) { g_sink = p; }
+
+void setAutoPress(uint32_t bit) {
+    g_autoBit = bit;
+    g_autoUntil = bit ? GetTickCount64() + 100 : 0;
+}
 
 void setReservedKeys(const std::vector<int>& vks) {
     KeySet k;

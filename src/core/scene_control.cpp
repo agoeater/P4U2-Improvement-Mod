@@ -1,4 +1,6 @@
 #include "scene_control.hpp"
+
+#include "music_files.hpp"
 #include "i18n.hpp"
 
 #include <algorithm>
@@ -18,6 +20,7 @@ constexpr uint64_t kPSlot = 8, kPSong = 0x20, kMenuNote = 0xC6C;
 // 参加している人の記録（kEntry と同じ間隔）: キャラ・曲・色・ペルソナの色・メガネ・選び終わった印
 constexpr uint64_t kRChara = 0x1B0, kRSong = 0x1B4, kRColor = 0x1B8, kRPersona = 0x1BC, kRGlasses = 0x1C0, kRDone = 0x1E8;
 constexpr int32_t kNoScene = 0xFFFF, kFlagHuman = 1;
+constexpr int32_t kSysReady = 2;                         // タイトル画面: 準備が終わって、ボタンを待っている
 // キャラ選択画面の一覧の中の位置
 constexpr uint64_t kSelColors = 0x1EC, kSelStageCount = 0x4C8, kSelStages = 0x3EC, kSelBgmCount = 0x740, kSelBgms = 0x4CC;
 constexpr int kStageIds = 0x37, kBgmIds = 157, kRows = 13, kRowStage = 10, kRowBgm = 11, kRowGo = 12;
@@ -31,6 +34,7 @@ constexpr int32_t kLoadFirstHalf = 3;
 constexpr uint64_t kPads = 0x60, kPadDevice = 0x38, kPadHeld = 0x18;
 constexpr uint32_t kPadButtons = 0xFFFFFF00;
 constexpr uint64_t kVsError = 0x4, kNetOn = 0x2D4, kNetError = 0x2D8;
+constexpr int kSceneSelect[] = {6, 7};  // キャラ選択（7 が操作できる場面。6 はその手前）
 constexpr int kSceneCard = 0xB, kSceneBattle = 0xC;
 constexpr int32_t kVsEnd = 0x1000, kVsLeaving = 0x1013;
 
@@ -163,6 +167,7 @@ SceneConfig SceneConfig::fromIni(const Ini& ini) {
     SceneConfig c;
     c.quick = ini.getBool("scene", "quick_training", false);
     c.quickScenes = ini.getIntList("scene", "quick_scenes");
+    c.quickTitle = ini.getIntList("scene", "quick_title");
     c.last = QuickPick::parse(ini.get("scene", "quick_last"));
     auto ids = [&](const char* sec, const char* key, int max) {
         std::vector<int> v;
@@ -184,6 +189,8 @@ SceneConfig SceneConfig::fromIni(const Ini& ini) {
     c.charChange = ini.getBool("scene", "char_change", false);
     c.colorMax = static_cast<int>(std::clamp<int64_t>(ini.getInt("scene", "char_color_max", 28), 1, 32));
     c.select = AddrExpr::parse(ini.get("scene", "select"));
+    c.confirm = AddrExpr::parse(ini.get("scene", "confirm"));
+    c.popup = AddrExpr::parse(ini.get("scene", "popup"));
     for (int i = 0; i < kBgmIds; ++i)
         if (auto n = ini.get("bgm_names", std::to_string(i)); !n.empty()) c.bgmNames[i] = n;
     for (int i = 0; i < kStageIds; ++i)
@@ -230,7 +237,7 @@ void SceneControl::tick(const IMemory& mem, IMemoryWriter* w, bool pressed) {
 uint32_t gameBitsToPad(uint32_t g) {
     static constexpr uint32_t map[][2] = {
         {0x1, 0x1}, {0x2, 0x8}, {0x4, 0x2}, {0x8, 0x4},
-        {0x1000, 0x1000}, {0x2000, 0x2000}, {0x4000, 0x0100}, {0x8000, 0x0200}, {0x2000000, 0x0020}};
+        {0x1000, 0x1000}, {0x2000, 0x2000}, {0x4000, 0x0100}, {0x8000, 0x0200}, {0x1000000, 0x0010}, {0x2000000, 0x0020}};
     uint32_t r = 0;
     for (auto& m : map) if (g & m[0]) r |= m[1];
     return r;
@@ -272,8 +279,7 @@ void SceneControl::tickSkip(const IMemory& m, IMemoryWriter& w, bool pressed) {
     if (!mode || *mode == kModeOnline || !offline(m)) return;
     const bool modeOk = std::find(c_.skipModes.begin(), c_.skipModes.end(), *mode) != c_.skipModes.end();
     const bool autoOk = c_.skipAuto || std::find(c_.autoModes.begin(), c_.autoModes.end(), *mode) != c_.autoModes.end();
-    const bool want = (force_ && *mode == kModeTraining) || (c_.skip && modeOk && (latched_ || autoOk));
-    if (!want) return;
+    if (!c_.skip || !modeOk || !(latched_ || autoOk)) return;
     const auto sys = readInfo(m, kSysFlags);
     if (!sys || (*sys & 0x10000)) return;    // ゲーム自身もこの間は飛ばさない
     if (!loadReady(m)) return;               // 読み込みが終わるまで待つ
@@ -282,7 +288,7 @@ void SceneControl::tickSkip(const IMemory& m, IMemoryWriter& w, bool pressed) {
     int32_t v = *flags | kVsEnd;
     if (w.write(*a + kVsFlags, &v, 4)) {
         ++skipped_;
-        latched_ = force_ = false;
+        latched_ = false;
         fixTicks_ = 0;
     }
 }
@@ -297,6 +303,9 @@ bool SceneControl::onlineCardReady(const IMemory& m) const {
     const auto sys = readInfo(m, kSysFlags), flags = readAs<int32_t>(m, *a + kVsFlags);
     return sys && !(*sys & 0x10000) && flags && !(*flags & (kVsLeaving | 2)) && loadReady(m);
 }
+
+bool SceneControl::onlineMode(const IMemory& m) const { return c_.configured() && readInfo(m, kMode).value_or(-1) == kModeOnline; }
+int SceneControl::sceneNow(const IMemory& m) const { return c_.configured() ? readInfo(m, kScene).value_or(-1) : -1; }
 
 bool SceneControl::onlineCardOver(const IMemory& m) const {
     const auto scene = readInfo(m, kScene);
@@ -318,8 +327,7 @@ void SceneControl::tickFixType(const IMemory& m, IMemoryWriter& w) {
     --fixTicks_;
     auto a = resolve(c_.info, m);
     const auto mode = readInfo(m, kMode), exit = readInfo(m, kExit);
-    if (!a || !mode || *mode != kModeTraining || !offline(m)) { fixTicks_ = 0; force_ = false; return; }
-    if (fixTicks_ == 0) force_ = false;
+    if (!a || !mode || *mode != kModeTraining || !offline(m)) { fixTicks_ = 0; return; }
     if (!exit || *exit != 0) return;  // まだ要求が処理されていない
     const uint64_t at = *a + kPick + kPFlags;
     auto f = readAs<int32_t>(m, at);
@@ -354,6 +362,12 @@ static std::vector<int> own(std::vector<int> v, int cur) {
     return v;
 }
 
+bool SceneControl::stageKnown(int id) const { return kStageName.count(id) || c_.stageNames.count(id); }
+std::vector<int> SceneControl::knownStages(std::vector<int> v) const {
+    v.erase(std::remove_if(v.begin(), v.end(), [&](int id) { return !stageKnown(id); }), v.end());
+    return v;
+}
+
 std::vector<int> SceneControl::bgmList(const IMemory& m) const {
     const int cur = currentBgm(m);
     if (cur < 0) return {};
@@ -381,16 +395,37 @@ bool SceneControl::setBgm(const IMemory& m, IMemoryWriter& w, int id) const {
     return a && w.write(*a + kBgm, &v, 4);
 }
 
-bool SceneControl::quickReady(const IMemory& m, const Permissions& perm) const { return c_.charChange && c_.quick && atMainMenu(m, perm); }
+bool SceneControl::quickReady(const IMemory& m, const Permissions& perm) const { return c_.charChange && c_.quick && (atMainMenu(m, perm) || atTitle(m, perm) || atCharSelect(m, perm)); }
 
-bool SceneControl::atMainMenu(const IMemory& m, const Permissions& perm) const {
-    if (!c_.configured() || !perm.sound || perm.category == ModeCategory::Online || !offline(m)) return false;
+bool SceneControl::atCharSelect(const IMemory& m, const Permissions& perm) const {
+    if (!perm.trainingWrites || perm.category != ModeCategory::Training || !settled(m)) return false;
+    const auto mode = readInfo(m, kMode), scene = readInfo(m, kScene);
+    return mode && scene && *mode == kModeTraining && std::find(std::begin(kSceneSelect), std::end(kSceneSelect), *scene) != std::end(kSceneSelect);
+}
+
+bool SceneControl::inBattle(const IMemory& m) const { return readInfo(m, kScene).value_or(-1) == kSceneBattle; }
+
+bool SceneControl::settled(const IMemory& m) const {
+    if (!c_.configured() || !offline(m)) return false;
     auto net = resolve(c_.net, m);
     const auto state = net ? readAs<int32_t>(m, *net) : std::nullopt;
     if (!state || *state != 0) return false;  // 同じ場面でも、オンラインの部屋やロビーにいる
-    const auto scene = readInfo(m, kScene), next = readInfo(m, kNextScene), exit = readInfo(m, kExit), hold = readInfo(m, kExitHold), mode = readInfo(m, kMode);
-    return scene && next && exit && hold && mode && *mode != kModeOnline && *next == kNoScene && *exit == 0 && *hold == 0 &&
-           std::find(c_.quickScenes.begin(), c_.quickScenes.end(), *scene) != c_.quickScenes.end();
+    const auto next = readInfo(m, kNextScene), exit = readInfo(m, kExit), hold = readInfo(m, kExitHold), mode = readInfo(m, kMode);
+    return next && exit && hold && mode && *mode != kModeOnline && *next == kNoScene && *exit == 0 && *hold == 0;
+}
+
+bool SceneControl::atMainMenu(const IMemory& m, const Permissions& perm) const {
+    if (!perm.sound || perm.category == ModeCategory::Online || !settled(m)) return false;
+    const auto scene = readInfo(m, kScene);
+    return scene && std::find(c_.quickScenes.begin(), c_.quickScenes.end(), *scene) != c_.quickScenes.end();
+}
+
+// タイトル画面のモードは [mode] の一覧に無い（不明の扱い）ので、perm.sound は立たない。モードと場面をここで直接確かめる。
+// 起動の途中（ロゴの前）にも同じ場面を一度通るが、その間は kExitHold が立っていて、kSysReady は立っていない
+bool SceneControl::atTitle(const IMemory& m, const Permissions& perm) const {
+    if (c_.quickTitle.size() != 2 || (perm.category != ModeCategory::Unknown && perm.category != ModeCategory::Menu) || !settled(m)) return false;
+    const auto mode = readInfo(m, kMode), scene = readInfo(m, kScene), sys = readInfo(m, kSysFlags);
+    return mode && scene && sys && *mode == c_.quickTitle[0] && *scene == c_.quickTitle[1] && (*sys & kSysReady);
 }
 
 bool SceneControl::loadLists(const IMemory& m) {
@@ -401,26 +436,52 @@ bool SceneControl::loadLists(const IMemory& m) {
     auto sel = resolve(c_.select, m);
     auto n = sel ? readAs<int32_t>(m, *sel + kSelColors) : std::nullopt;
     colors_ = n && *n >= 1 && *n <= 32 ? *n : c_.colorsOwned > 0 ? c_.colorsOwned : c_.colorMax;
+    // ゲームが作業用のステージ（0 番など）にいても、一覧には出さず、ふつうのステージを選んだ状態にする
+    auto useStage = [&] {
+        stages_ = knownStages(std::move(stages_));
+        if (stages_.empty()) stages_ = {kStageName.begin()->first};
+        if (!stageKnown(stage_)) stage_ = stages_.front();
+    };
+    auto useFile = [&] { gameBgm_ = bgm_; if (fileNow_ >= 0) bgm_ = fileNow_; addFiles(); };
     if (quick_) {
         if (c_.last) { stage_ = c_.last->stage; bgm_ = c_.last->bgm; }
         else if (stage_ < 0 || stage_ >= kStageIds || bgm_ < 0 || bgm_ >= kBgmIds) stage_ = bgm_ = 0;
         stages_ = own(c_.stagesOwned, stage_);
+        useStage();
         bgms_ = own(c_.bgmOwned, bgm_);
+        useFile();
         return true;
     }
-    stages_ = readList(m, kSelStageCount, kSelStages, kStageIds, stage_);
+    stages_ = knownStages(readList(m, kSelStageCount, kSelStages, kStageIds, stage_));
     bgms_ = readList(m, kSelBgmCount, kSelBgms, kBgmIds, bgm_);
     if (stages_.size() < 2) stages_ = own(c_.stagesOwned, stage_);
+    useStage();
     if (bgms_.size() < 2) bgms_ = own(c_.bgmOwned, bgm_);
+    useFile();
     return true;
+}
+
+void SceneControl::setFiles(std::vector<std::pair<int, std::string>> files, int now) {
+    files_ = std::move(files);
+    const bool changed = now != fileNow_;
+    fileNow_ = now;
+    if (!kept_) return;
+    if (changed) bgm_ = now >= 0 ? now : gameBgm_;  // 隠している間に、ツールで曲を変えた
+    addFiles();
+}
+
+void SceneControl::addFiles() {
+    bgms_.erase(std::remove_if(bgms_.begin(), bgms_.end(), isMusicFile), bgms_.end());
+    for (auto& f : files_) bgms_.push_back(f.first);
+    if (isMusicFile(bgm_) && std::find(bgms_.begin(), bgms_.end(), bgm_) == bgms_.end()) bgm_ = gameBgm_;  // ファイルが無くなった
 }
 
 bool SceneControl::openMenu(const IMemory& m, const Permissions& perm) {
     msg_.clear();
     if (!c_.configured() || !c_.charChange) { msg_ = tr("キャラ変更は無効です（[scene] char_change）"); return false; }
     const bool quick = quickReady(m, perm);
-    if (!quick && (!perm.trainingWrites || perm.category != ModeCategory::Training || !offline(m))) {
-        msg_ = c_.quick ? tr("キャラ変更は、オフラインのトレーニングとメインメニューで使えます") : tr("キャラ変更はオフラインのトレーニングでだけ使えます");
+    if (!quick && (!perm.trainingWrites || perm.category != ModeCategory::Training || !offline(m) || !inBattle(m))) {
+        msg_ = c_.quick ? tr("キャラ変更は、オフラインのトレーニング（キャラ選択と試合中）とタイトル画面・メインメニューで使えます") : tr("キャラ変更はオフラインのトレーニングでだけ使えます");
         return false;
     }
     if (kept_ && quick == quick_) { kept_ = false; open_ = true; return true; }
@@ -471,10 +532,11 @@ std::vector<std::pair<std::string, std::string>> SceneControl::remember(const IM
         q.pick[p] = {v[0], (v[1] & kFlagShadow) != 0, v[2], v[3], std::max(-1, v[4])};
     }
     q.stage = readInfo(m, kStage).value_or(-1);
+    if (q.stage >= 0 && !stageKnown(q.stage)) q.stage = c_.last && stageKnown(c_.last->stage) ? c_.last->stage : kStageName.begin()->first;
     q.bgm = readInfo(m, kBgm).value_or(-1);
     const std::string t = q.text();
     if (QuickPick::parse(t) && (!c_.last || c_.last->text() != t)) { c_.last = q; out.push_back({"quick_last", t}); }
-    auto stages = readList(m, kSelStageCount, kSelStages, kStageIds, q.stage);
+    auto stages = knownStages(readList(m, kSelStageCount, kSelStages, kStageIds, q.stage));
     if (stages.size() >= 2 && stages != c_.stagesOwned) {
         std::string s;
         for (int id : stages) s += (s.empty() ? "" : ", ") + std::to_string(id);
@@ -580,14 +642,14 @@ bool SceneControl::apply(const IMemory& m, IMemoryWriter& w, const Permissions& 
         q.pick[0] = pick_[0];
         q.pick[1] = pick_[1];
         q.stage = stage_;
-        q.bgm = bgm_;
+        q.bgm = isMusicFile(bgm_) ? gameBgm_ : bgm_;
         q.side = ownSide_;
         c_.last = q;
     }
     auto a = resolve(c_.info, m);
     const auto mode = readInfo(m, kMode), exit = readInfo(m, kExit);
     if (!quick && (!a || !c_.configured() || !c_.charChange || !perm.trainingWrites || perm.category != ModeCategory::Training ||
-        !mode || *mode != kModeTraining || !offline(m) || !exit || *exit != 0)) {
+        !mode || *mode != kModeTraining || !offline(m) || !inBattle(m) || !exit || *exit != 0)) {
         msg_ = tr("今はキャラを変えられません");
         return false;
     }
@@ -607,12 +669,11 @@ bool SceneControl::apply(const IMemory& m, IMemoryWriter& w, const Permissions& 
         ok = ok && w.write(at + kPPersona, &pe, 4) && w.write(at + kPGlasses, &gl, 4);
         if (!ok) { msg_ = tr("書き込めませんでした"); return false; }
     }
-    const int32_t st = stage_, bg = bgm_;
+    const int32_t st = stage_, bg = isMusicFile(bgm_) ? gameBgm_ : bgm_;
     if (!w.write(*a + kStage, &st, 4) || !w.write(*a + kBgm, &bg, 4)) { msg_ = tr("書き込めませんでした"); return false; }
     if (quick && !startQuick(m, w, perm)) { msg_ = tr("書き込めませんでした"); return false; }  // 内容がそろってから、モードを変える
     const int32_t e = kExitReload;
     if (!w.write(*a + kExit, &e, 4)) { msg_ = tr("書き込めませんでした"); return false; }
-    force_ = true;
     fixTicks_ = 1800;
     msg_ = quick ? tr("トレーニングを始めます") : tr("キャラを変えて読み直します");
     return true;
@@ -655,7 +716,8 @@ UiWindow SceneControl::menuWindow() const {
     };
     section(tr("ステージ・曲"));
     field(tr("ステージ"), named(c_.stageNames, stage_, stageName(stage_)), position(stages_, stage_));
-    field(tr("曲"), named(c_.bgmNames, bgm_, bgmName(bgm_)));
+    const auto file = std::find_if(files_.begin(), files_.end(), [&](auto& f) { return f.first == bgm_; });
+    field(tr("曲"), file != files_.end() ? file->second : named(c_.bgmNames, bgm_, bgmName(bgm_)));
     {
         const std::string who = bgmNote(bgm_), pos = position(bgms_, bgm_);
         w.rows.back().note = who.empty() ? pos : who + "　·　" + pos;
@@ -665,7 +727,7 @@ UiWindow SceneControl::menuWindow() const {
     go.label = quick_ ? tr("この内容でトレーニングを始める") : tr("この内容で試合を読み直す");
     go.selected = lineOf(row_) == kRowGo;
     w.rows.push_back(go);
-    w.hints = {{"↑↓", tr("選ぶ")}, {"←→", tr("変える")}, {"A / Enter", tr("決定")}, {"B / Backspace", tr("閉じる")},
+    w.hints = {{"↑↓", tr("選ぶ")}, {"←→", tr("変える")}, {"A / Enter", tr("決定")}, {"B / Esc", tr("閉じる")},
                {tr("LB・RB / C・D / テンキー7・9"), tr("10 ずつ変える")}, {"SELECT", quick_ ? tr("ツールへ") : tr("ダミーの行動へ")}};
     // 絵: 最後に選んでいた側のキャラと、今のステージ
     const CharPick& c = pick_[side_];

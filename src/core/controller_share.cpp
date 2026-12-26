@@ -3,6 +3,7 @@
 #include <algorithm>
 
 #include "controller.hpp"
+#include "i18n.hpp"
 
 namespace p4im {
 
@@ -35,14 +36,33 @@ ShareLook Controller::lookOf(const IMemory& mem, int side) const {
 
 void Controller::tickShare(const IMemory& mem, double now, IMemoryWriter* writer) {
     const bool looks = s_.online.share != OnlineConfig::ShareMode::Off;
-    const bool want = (looks || s_.online.cardSkip) && shareNet_ && s_.tools.enabled;
+    const bool want = (looks || s_.online.cardSkip || s_.online.inputDelay || s_.online.rematch || delay_.locked()) && shareNet_ && s_.tools.enabled;
     online_.wantLink(want);
     const auto& link = online_.link();
     // 札から読んだ自分の番号が Steam の言う自分の番号と同じときだけ。違えば、読んでいる場所が正しくない
     shareOk_ = want && perm_.cosmeticOnline && online_.battle() && link.other && link.self == shareNet_->selfId();
+    NetDelay::In di;
+    di.online = online_.battle() && scene_.onlineMode(mem);
+    di.usable = shareOk_ && writer && online_.duel() && share_.connected();
+    di.scene = scene_.sceneNow(mem);
+    di.want = s_.online.inputDelay;
+    di.now = now;
+    Rematch::In ri;
+    ri.on = s_.online.rematch && shareNet_ && s_.tools.enabled;
+    ri.usable = shareOk_ && online_.duel() && share_.connected();
+    ri.busy = updateOpen_ || toolsOpen_ || menu_.open() || scene_.menuOpen();
+    ri.scene = di.scene;
+    ri.peerSays = share_.peerRematch();
+    ri.sent = share_.rematchSent();
+    ri.peer = link.other;
+    ri.held = (padBits_ == ~0u ? 0 : padBits_) | keyBits_;
+    ri.now = now;
+    rematch_.tick(mem, {s_.online.session, s_.online.match, s_.scene.select, s_.scene.confirm, s_.scene.popup}, ri);
     if (!shareOk_) {
+        delay_.tick(mem, writer, s_.online.session, di, share_);  // 試合の途中で合図が切れても、決めた値は最後まで守る
         share_.reset();
         myLook_.reset();
+        peerShown_ = peerBlocked_ = 0;
         shareTick_ = 0;
         cardReady_ = false;
         return;
@@ -51,14 +71,35 @@ void Controller::tickShare(const IMemory& mem, double now, IMemoryWriter* writer
         myLook_ = lookOf(mem, link.side);
         if (myLook_->chara < 0) myLook_.reset();
     }
+    delay_.tick(mem, writer, s_.online.session, di, share_);
     // 対戦カード。自分の読み込みが終わったことを伝え、相手も終わっていたら自分の画面のカードを終える。
     // 相手も同じことをするので、ほぼ同時に抜ける。合図が届かなければ、ふつうに最後まで見る（先に抜けた側は試合の始めで待つだけ）
     const bool card = s_.online.cardSkip && writer && online_.duel();
     const bool ready = card && scene_.onlineCardReady(mem);
     cardReady_ = card && (ready || (cardReady_ && !scene_.onlineCardOver(mem)));
     share_.tick(now, *shareNet_, link.other, looks && myLook_ && colorsAllowed() ? &*myLook_ : nullptr,
-                s_.online.share == OnlineConfig::ShareMode::All ? s_.online.bgm : -1, !card ? 0 : cardReady_ ? 2 : 1);
+                s_.online.share == OnlineConfig::ShareMode::All ? s_.online.bgm : -1, !card ? 0 : cardReady_ ? 2 : 1, online_.duel() ? rematch_.says() : 0);
     if (ready && share_.cardSent() == 2 && share_.peerCard() == 2) scene_.endOnlineCard(mem, *writer);
+}
+
+static int changed(const ShareLook& l) {
+    return static_cast<int>(std::count_if(l.pal.begin(), l.pal.end(), [](const auto& p) { return p.has_value(); }));
+}
+
+std::string Controller::shareNote() const {
+    if (!shareOk_ || !share_.connected() || !myLook_) return "";
+    std::string s = trf("共有: 自分は {0} のカラー {1}（変えた色の表 {2}）", charaName(myLook_->chara), myLook_->color + 1, changed(*myLook_));
+    if (const auto* l = share_.peerLook()) {
+        s += " / " + trf("相手は {0} のカラー {1}（変えた色の表 {2}、画面に付いた数 {3}）", charaName(l->chara), l->color + 1, changed(*l), peerShown_);
+        if (peerBlocked_) s += " / " + trf("書けなかった表 {0}", peerBlocked_);
+    }
+    auto song = [&](int id) { return id < 0 ? std::string(tr("なし")) : songTitle(id); };
+    return s + " / " + trf("曲は自分 {0}・相手 {1}", song(onlineSong()), song(share_.peerBgm()));
+}
+
+std::string Controller::peerColorText() const {
+    const auto* l = share_.peerLook();
+    return !l ? "" : !changed(*l) ? tr("相手はゲームの色のままです") : peerShown_ ? tr("相手のカラーを付けています") : tr("カラーを受け取りました");
 }
 
 void Controller::tickOnlineBgm(double now) {
@@ -98,21 +139,22 @@ std::vector<int> Controller::onlineSongs() const {
 
 int Controller::onlineSong() const { return s_.online.bgmFile.empty() ? s_.online.bgm : music_.find(s_.online.bgmFile); }
 
-// トレーニングでキャラやステージを変えると、ゲームは自分の曲を鳴らし直す。取り込んだ曲を鳴らしていたなら、また鳴らす
-void Controller::tickKeepBgm(const IMemory& mem) {
-    if (keepBgm_ < 0) return;
+// トレーニングでは、覚えてある取り込んだ曲を鳴らす。入ったときと、キャラやステージを変えて読み直したあと（ゲームが自分の曲を鳴らし直す）。
+// ゲームの曲に戻すのは、ツールか HOME の画面で選び直したときだけ
+void Controller::tickKeepBgm() {
     if (!perm_.trainingWrites || !bgmUsable_) {
-        if (++keepGone_ > kKeepGone) keepBgm_ = -1;
+        if (++keepGone_ > kKeepGone) { keepBgm_ = -1; keepTried_ = false; keepGone_ = kKeepGone; }
         keepFrames_ = 0;
         keepDue_ = true;
         return;
     }
     keepGone_ = 0;
+    if (keepBgm_ < 0 && !keepTried_) { keepTried_ = keepDue_ = true; keepFrames_ = 0; keepBgm_ = trainSong(); }
+    if (keepBgm_ < 0) return;
     if (!frame_.players[0].valid || !frame_.players[1].valid) { keepDue_ = true; keepFrames_ = 0; return; }
     if (keepDue_ && ++keepFrames_ >= kFightFrames) {
         keepDue_ = false;
-        if (scene_.currentBgm(mem) == keepBase_) bgmRequest_ = keepBgm_;
-        else keepBgm_ = -1;  // キャラ変更の画面などで、ゲームの曲を選び直した
+        bgmRequest_ = keepBgm_;
     }
 }
 

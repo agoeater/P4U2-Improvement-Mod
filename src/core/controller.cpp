@@ -112,7 +112,7 @@ void Controller::tick(const IMemory& mem, double now, double sw, double sh, IMem
     scene_.tick(mem, writer, pressed_);
     pressed_ = false;
     quickReady_ = scene_.quickReady(mem, perm_);
-    if (scene_.menuOpen() && !(scene_.quick() ? quickReady_ : perm_.trainingWrites)) scene_.closeMenu();
+    if (scene_.menuOpen() && !(scene_.quick() ? quickReady_ : perm_.trainingWrites && scene_.inBattle(mem))) scene_.closeMenu();
     // 場面が変わったら閉じる（対戦が始まったのに操作を取られたまま、にならないように）
     if (toolsOpen_ && (!canOpenTools() || perm_.category != toolsCat_ || online_.battle() != toolsBattle_)) closeTools();
     tickUpdate(mem);
@@ -123,9 +123,10 @@ void Controller::tick(const IMemory& mem, double now, double sw, double sh, IMem
     tickTools(mem, writer);
     tickHud(mem, writer);
     tickShare(mem, now, writer);
+    joins_.tick(mem, s_.online.session, s_.online.joinNotice && s_.tools.enabled && online_.playerMatch(), now);
     tickColors(mem, writer);
     tickOnlineBgm(now);
-    tickKeepBgm(mem);
+    tickKeepBgm();
 
     // 2) 試合の始まり（両キャラが読めるようになった瞬間）
     const bool both = frame_.players[0].valid && frame_.players[1].valid;
@@ -246,6 +247,7 @@ void Controller::dummyStopMash(const IMemory& mem, IMemoryWriter* writer) {
 }
 
 void Controller::tickDummy(const IMemory& mem, bool advanced, IMemoryWriter* writer) {
+    if (const auto& d = frame_.players[dummyIndex()]; d.valid) s_.dummy.shadow = d.shadow;
     const auto& c = s_.dummy;
     // トレーニングで確定していて、オンで、設定がそろっているときだけ
     const bool canWrite = perm_.trainingWrites && perm_.category == ModeCategory::Training && writer;
@@ -274,23 +276,31 @@ void Controller::tickDummy(const IMemory& mem, bool advanced, IMemoryWriter* wri
             std::string n(name);
             nameKnown = !n.empty();
             commonAct = n.compare(0, 6, "CmnAct") == 0;
-            burst = n.compare(0, 3, "Cmn") == 0 && n.find("Burst") != std::string::npos;
+            burst = n.compare(0, 3, "Cmn") == 0 && (n.find("Burst") != std::string::npos || n.find("HeatUp") != std::string::npos);  // HeatUp = シャドウ暴走
             o.ukemi = n.compare(0, 11, "CmnActUkemi") == 0;
             o.falling = n.compare(0, 10, "CmnActDown") == 0 && n.find("Sleep") == std::string::npos && n.find("GetUp") == std::string::npos;
             o.thrown = commonAct && n.find("LockWait") != std::string::npos;
+            o.jumping = n.compare(0, 12, "CmnActJumpEx") == 0;
+            if (n == "CmnActSurinuke") commonAct = false;  // クイックエスケープ。技と同じに扱う
             o.threwOff = commonAct && n.find("LockReject") != std::string::npos;
+            o.rising = o.ukemi || n.find("GetUp") != std::string::npos;
             for (auto& pre : c.wakeupPrefixes)
                 if (!pre.empty() && n.compare(0, pre.size(), pre) == 0) o.wakeupState = true;
         }
     }
     o.burstState = burst;
-    o.burstReady = !o.valid || c.burst <= 0 || !o.hitstun || c.burstReady(mem, ps.base);
+    o.burstReady = !o.valid || !c.usesBurst() || c.burstReady(mem, ps.base, o.hitstun);
+    for (auto& f : c.burstReversal) o.reversal |= o.valid && f.test(mem, ps.base).value_or(false);
     o.newHit = ps.hp && dummyHp_ && *ps.hp < *dummyHp_;
     dummyHp_ = ps.hp;
     o.moveStarted = nameKnown && !commonAct && !o.actionable && !o.hitstun && !o.blockstun && !o.wakeupState;
 
     DummyOrder ord = dummyDir_.step(o, c, rng_);
     const std::string ev = dummyEventName(ord.event);
+    auto moveText = [&](const std::string& cmd) {
+        const std::string name = dummyMoveName(cmd, c.shadow);
+        return name.empty() ? cmd : name;
+    };
     switch (ord.kind) {
         case DummyOrder::PlaySlot:
             if (dummyStartPlay(mem, writer, ord.slot, false)) {
@@ -300,7 +310,7 @@ void Controller::tickDummy(const IMemory& mem, bool advanced, IMemoryWriter* wri
             break;
         case DummyOrder::StartMash:
             if (dummyStartMash(mem, writer, ord.command, ord.facingRight)) {
-                dummyMashText_ = ord.event == DummyEvent::Burst ? ev : ev + " → " + ord.command;
+                dummyMashText_ = ev + " → " + moveText(ord.command);
                 dummyLast_ = trf("{0}（入力中）", dummyMashText_);
             } else {
                 dummyDir_.reset();
@@ -317,7 +327,7 @@ void Controller::tickDummy(const IMemory& mem, bool advanced, IMemoryWriter* wri
             }
             break;
         case DummyOrder::Skipped:
-            dummyLast_ = trf("{0}：今回は出さない（確率）", ev);
+            dummyLast_ = ord.command.empty() ? trf("{0}：今回は出さない（確率）", ev) : trf("{0}（出せませんでした）", ev + " → " + moveText(ord.command));
             break;
         default: break;
     }
@@ -356,10 +366,17 @@ void Controller::openDummyMenu() {
 }
 
 void Controller::toggleCharMenu(const IMemory& mem) {
+    if (rematch_.open()) return;
     if (scene_.menuOpen()) { scene_.closeMenu(); return; }
     menu_.close();
     updateOpen_ = false;
     closeTools();
+    std::vector<std::pair<int, std::string>> files;
+    if (bgmUsable_) {
+        music_.refresh();
+        for (int id : music_.ids()) files.push_back({id, music_.title(id)});
+    }
+    scene_.setFiles(std::move(files), bgmUsable_ ? trainSong() : -1);
     if (scene_.openMenu(mem, perm_)) lastMenu_ = Menu::Chara;
     else message_ = scene_.message();
 }
@@ -398,6 +415,11 @@ void Controller::onCharKey(MenuKey k, const IMemory& mem, IMemoryWriter* writer)
     quickSide_ = ok && scene_.quick() && scene_.side() == 1;
     quickWait_ = 0;
     message_ = scene_.message();
+    if (!ok || !bgmUsable_) return;
+    setTrainSong(scene_.bgm());  // 取り込んだ曲なら、読み直しが終わって試合が動き出してから鳴らす
+    keepDue_ = true;
+    keepFrames_ = -kReloadFrames;  // 読み直しが始まる前に鳴らさない
+    keepGone_ = 0;
 }
 
 // トレーニングの内容を覚える。直接始めたときに選んだ「2P 側」は、試合が動き出してから切り替える
@@ -521,7 +543,9 @@ UiWindow Controller::panelWindow() const {
     if (onlineView()) {
         if (online_.battle()) {
             online_.addPanelRows(w, net_);
-            if (share_.connected()) stat(tr("共有"), tr("相手も同じ mod です"), Tone::Good, share_.peerLook() ? tr("カラーを受け取りました") : "");
+            if (share_.connected()) stat(tr("共有"), tr("相手も同じ mod です"), Tone::Good, peerColorText());
+            if (delay_.failed()) stat(tr("入力遅延"), "3 F", Tone::Warn, tr("そろわなかったので 3F"));
+            else if (delay_.agreed()) stat(tr("入力遅延"), std::to_string(delayFrames(delay_.locked() && delay_.current() ? delay_.current() : delay_.agreed())) + " F", Tone::Good, tr("2 人とも同じ"));
         }
         else if (!online_.loaded() && s_.online.configured()) note(tr("オンラインに入ると、段位・カラーと回線が出ます"));
     }
@@ -568,8 +592,7 @@ UiWindow Controller::panelWindow() const {
     }
     if (s_.dummy.configured() && dummyOn_) {
         stat(tr("ダミー"), tr("オン"), Tone::Good, !perm_.trainingWrites ? tr("トレーニング以外では止まります") : dummyLast_.empty() ? "" : trf("直前: {0}", dummyLast_));
-        note(trf("起き上がり {0} / ガード後 {1} / くらい後 {2}", s_.dummy.wakeup.describe(), s_.dummy.guard.describe(), s_.dummy.hit.describe()) +
-             (s_.dummy.burst > 0 ? trf(" / 即バースト {0}%", s_.dummy.burst) : ""));
+        note(trf("起き上がり {0} / ガード後 {1} / くらい後 {2}", s_.dummy.wakeup.describe(s_.dummy.shadow), s_.dummy.guard.describe(s_.dummy.shadow), s_.dummy.hit.describe(s_.dummy.shadow)));
     }
     if (replayTaking_)
         stat(tr("リプレイ"), trf("{0} を操作中", s_.replay.side ? "2P" : "1P"), Tone::Accent, holdTicks_ > 0 ? tr("まもなく始まります") : tr("SELECT でツールを開く"));

@@ -1449,6 +1449,50 @@ TEST(integration_dummy_command_writes_and_restores) {
     CHECK(g.m.writes == 0);
 }
 
+// 名前で出る行動: 正しい入力を流し、出たと分かったら止める（クイックエスケープとミニジャンプは、技の動作名にならない）
+TEST(integration_dummy_named_moves) {
+    struct Case { const char* cmd; int press, release; const char* state; bool actionable; };
+    const Case cases[] = {{"AB", 5 | 0x30, 5, "Chudan", false}, {"2AB", 2 | 0x30, 2, "Ashibarai", false}, {"CD", 5 | 0xC0, 5, "NmlAtkThrow", false},
+                          {"AC", 5 | 0x50, 5, "CmnActSurinuke", false}, {"2AC", 2 | 0x50, 2, "CmnActJumpExTakeOff", false},
+                          {"2AC", 2 | 0x50, 2, "CmnActJumpExUpper", true}, {"BD", 5 | 0xA0, 5, "ReversalAction", false}};
+    for (const auto& k : cases) {
+        FakeGame g;
+        g.ini += std::string("\n[dummy]\nplay_state = $main+0x5000\nplay_slot = $main+0x5004\nguard_commands = ") + k.cmd +
+                 "\nstate_name = 0x100\nrecord_data = $main+0x8000\nrecord_stride = 0x12D4\nrecord_frames = 2400\ncommand_slot = 5\n";
+        const uint64_t ST = FakeGame::MAIN + 0x5000, REC5 = FakeGame::MAIN + 0x8000 + 4 * 0x12D4;
+        g.m.set<int32_t>(ST, 0); g.m.set<int32_t>(ST + 4, 0);
+        for (int i = 0; i < 0x12D4; ++i) g.m.set<uint8_t>(REC5 + i, 0);
+        auto name = [&](const std::string& n) { for (size_t i = 0; i < 40; ++i) g.m.set<uint8_t>(FakeGame::P2 + 0x100 + i, i < n.size() ? static_cast<uint8_t>(n[i]) : 0); };
+        name("CmnActStand");
+        std::vector<std::string> warn;
+        Controller c = makeController(g, &warn);
+        double t = 0;
+        auto run = [&](int n) { for (int i = 0; i < n; ++i) { c.tick(g.m, t, 1920, 1080, &g.m); t += 1.0 / 60; } };
+        run(5);
+        dummyMenuToggleOn(c);
+        name("CmnActMidGuardLoop"); g.m.set<uint32_t>(FakeGame::P2 + 0x20, 0); g.m.set<int32_t>(FakeGame::P2 + 0x24, 2); run(3);
+        CHECK(g.m.get<int32_t>(ST) == 3 && g.m.get<uint16_t>(REC5 + 20) == k.press && g.m.get<uint16_t>(REC5 + 22) == k.release && g.m.get<uint16_t>(REC5 + 24) == k.press);
+        name(k.state); g.m.set<uint32_t>(FakeGame::P2 + 0x20, k.actionable ? 1 : 0); g.m.set<int32_t>(FakeGame::P2 + 0x24, 0); run(1);
+        CHECK(g.m.get<int32_t>(ST) == 0 && c.dummyFired() == 1);
+    }
+}
+TEST(dummy_named_moves_labels) {
+    CHECK(menuActionLabel("2AB") == "足払い" && menuActionLabel("AC") == "クイックエスケープ" && menuActionLabel("BD") == "逆ギレアクション");
+    CHECK(menuActionLabel("CD") == "投げ" && menuActionLabel("AB") == "ボコスカアタック" && menuActionLabel("5AB") == "ボコスカアタック" && menuActionLabel("2AC") == "ミニジャンプ");
+    CHECK(menuActionLabel("623C") == "623C" && menuActionLabel("2A") == "2A" && menuActionLabel("5A") == "5A" && menuActionLabel("S1") == "メモリー1" && menuActionLabel("236ACD") == "236ACD");
+    DummyTrigger tr;
+    tr.commands = {{"2AB", 1}, {"236A", 1}};
+    CHECK(tr.describe().find("足払い:1 236A:1") == 0);
+    // 左右で選べて、ini にはコマンドのまま残る（前の版の ini もそのまま読める）
+    const auto& p = DummyMenu::presets();
+    for (const char* k : {"AB", "2AB", "CD", "AC", "2AC", "BD"}) CHECK(std::count(p.begin(), p.end(), k) == 1 && parseDummyCommand(k, nullptr));
+    DummyConfig c;
+    c.wakeup.commands = {{"BD", 1}};
+    bool saved = false;
+    for (auto& [k, v] : DummyMenu::iniValues(c)) saved |= k == "wakeup_commands" && v == "BD:1";
+    CHECK(saved);
+}
+
 TEST(dummy_menu_edit_and_save) {
     DummyConfig c;
     c.playState = AddrExpr::parse("$main+0x10");
@@ -1569,18 +1613,71 @@ TEST(dummy_menu_pad_capture) {
     CHECK(m.editing());
     m.handle(MenuKey::Backspace, c, on);
     CHECK(!m.editing() && m.open() && first() == "236AB");
-    // 即バーストの行
-    m.handle(MenuKey::Up, c, on); m.handle(MenuKey::Up, c, on);
-    CHECK(m.handle(MenuKey::Enter, c, on) && c.burst == 100);
-    CHECK(m.handle(MenuKey::Left, c, on) && c.burst == 90);
-    CHECK(m.handle(MenuKey::Enter, c, on) && c.burst == 0);
-    CHECK(m.handle(MenuKey::Right, c, on) && c.burst == 10);
-    bool saved = false;
-    for (auto& [k, v] : DummyMenu::iniValues(c)) saved |= k == "burst_chance" && v == "10";
-    CHECK(saved);
-    CHECK(DummyConfig::fromIni(Ini::parse("[dummy]\nburst_chance = 10\n"), nullptr).burst == 10);
-    CHECK(DummyConfig::fromIni(Ini::parse("[dummy]\n"), nullptr).burst == 0);
-    CHECK(DummyConfig::fromIni(Ini::parse("[dummy]\nburst_chance = 300\n"), nullptr).burst == 0);
+    // 前の版の「即バースト」は、くらい後のリバーサルバーストになる。メニューで何か変えたら、古い設定は消える
+    auto old = [](const char* t) { return DummyConfig::fromIni(Ini::parse(std::string("[dummy]\nrecord_data = $main+0x100\nplay_state = $main+0x10\nplay_slot = $main+0x14\n") + t), nullptr); };
+    auto a = old("burst_chance = 70\n");
+    CHECK((a.oldBurst && a.hit.chance == 70 && a.hit.commands == (std::vector<std::pair<std::string, int>>{{"BURST", 1}})));
+    auto b = old("burst_chance = 100\nhit_commands = 236A\nhit_slots = 2:3\n");
+    CHECK(b.hit.commands.size() == 2 && b.hit.commands[0].first == "BURST" && b.hit.commands[0].second == 99 * 4 && b.hit.commands[1].second == 1 && b.hit.slots[0].second == 3 && b.hit.chance == 100);
+    CHECK(TriggerView::from(b.hit).a == "BURST");
+    auto d = old("burst_chance = 100\nhit_commands = BURST:30, 5A:70\n");  // もう移してあれば、足さない
+    CHECK(d.hit.commands.size() == 2 && d.hit.commands[0].second == 30);
+    auto cleared = [](const DummyConfig& x) { for (auto& [k, v] : DummyMenu::iniValues(x)) if (k == "burst_chance") return v == "0"; return false; };
+    CHECK(cleared(a) && !old("").oldBurst && !cleared(old("")) && old("").hit.commands.empty());
+}
+
+TEST(menu_esc) {  // Esc は K0 として届く。1 回で閉じる。技の入力中は、文字が残っていてもやめるだけ
+    DummyConfig c;
+    c.playState = AddrExpr::parse("$main+0x10");
+    c.playSlot = AddrExpr::parse("$main+0x14");
+    c.recordData = AddrExpr::parse("$main+0x100");
+    bool on = false;
+    DummyMenu m;
+    auto hint = [&](const char* key) { std::string v; for (auto& h : m.window(c, on).hints) if (h.key == key) v = h.text; return v; };
+    m.handle(MenuKey::Toggle, c, on);
+    CHECK(hint("START / Esc") == "閉じる");
+    m.handle(MenuKey::Down, c, on); m.handle(MenuKey::Enter, c, on);
+    CHECK(m.editing() && hint("SELECT / Esc") == "やめる" && hint("Esc").empty());
+    m.handle(MenuKey::K2, c, on);
+    CHECK(hint("SELECT / Backspace") == "消す" && hint("Esc") == "やめる");
+    m.handle(MenuKey::K0, c, on);
+    CHECK(!m.editing() && m.open() && c.wakeup.commands.empty());
+    m.handle(MenuKey::K0, c, on);
+    CHECK(!m.open());
+}
+
+TEST(dummy_menu_reset_row) {  // B / Backspace: 閉じずに、選んでいる行を元に戻す
+    DummyConfig c;
+    c.playState = AddrExpr::parse("$main+0x10");
+    c.playSlot = AddrExpr::parse("$main+0x14");
+    c.recordData = AddrExpr::parse("$main+0x100");
+    using Cmds = std::vector<std::pair<std::string, int>>;
+    c.wakeup.commands = {{"BURST", 30}, {"623C", 70}};
+    c.wakeup.chance = 40; c.wakeup.delay = 5; c.wakeup.delayRandom = 7;
+    c.guard.commands = {{"2AC", 1}}; c.hit.slots = {{2, 1}};
+    bool on = true;
+    DummyMenu m;
+    auto hint = [&] { std::string v; for (auto& h : m.window(c, on).hints) if (h.key == "B / Backspace") v = h.text; return v; };
+    auto back = [&] { return m.handle(MenuKey::Backspace, c, on); };
+    auto down = [&] { m.handle(MenuKey::Down, c, on); };
+    CHECK(!back());                                                    // 閉じているときは何もしない
+    m.handle(MenuKey::Toggle, c, on);
+    CHECK(hint() == "全部なしにする");
+    down(); down(); down();                                            // 割合
+    CHECK(hint() == "初期値に戻す" && back() && !back());
+    CHECK((c.wakeup.commands == Cmds{{"BURST", 50}, {"623C", 50}}));
+    down(); CHECK(back() && !back() && c.wakeup.chance == 100);
+    down(); CHECK(back() && !back() && c.wakeup.delay == 0);
+    down(); CHECK(back() && !back() && c.wakeup.delayRandom == 0);
+    for (int i = 0; i < 4; ++i) m.handle(MenuKey::Up, c, on);          // 行動 2
+    CHECK(hint() == "なしにする" && back() && !back());
+    CHECK((c.wakeup.commands == Cmds{{"BURST", 1}}));
+    m.handle(MenuKey::Up, c, on);                                      // 行動 1
+    CHECK(back() && !back() && !c.wakeup.enabled());
+    CHECK(c.guard.enabled() && c.hit.enabled());                       // ほかの場面は変えない
+    m.handle(MenuKey::Up, c, on);                                      // 一番上: 全部
+    CHECK(back() && !back() && !c.guard.enabled() && !c.hit.enabled() && on && m.open());
+    for (auto& [k, v] : DummyMenu::iniValues(c)) if (k.find("_commands") != std::string::npos || k.find("_slots") != std::string::npos) CHECK(v.empty());
 }
 
 TEST(dummy_director_burst) {
@@ -1588,7 +1685,7 @@ TEST(dummy_director_burst) {
     c.playState = AddrExpr::parse("$main+0x10");
     c.playSlot = AddrExpr::parse("$main+0x14");
     c.recordData = AddrExpr::parse("$main+0x100");
-    c.burst = 100;
+    c.hit.commands = {{"BURST", 1}};
     std::mt19937 rng(3);
     auto obs = [](bool act, bool hit, bool blk = false, bool wake = false, bool burst = false) {
         DummyObs o; o.valid = true; o.actionable = act; o.hitstun = hit; o.blockstun = blk; o.wakeupState = wake; o.burstState = burst; return o;
@@ -1597,11 +1694,11 @@ TEST(dummy_director_burst) {
         DummyDirector d;
         CHECK(d.step(obs(true, false), c, rng).kind == DummyOrder::None);
         auto a = d.step(obs(false, true), c, rng);
-        CHECK(a.kind == DummyOrder::StartMash && a.command == "ACD" && a.event == DummyEvent::Burst);
+        CHECK(a.kind == DummyOrder::StartMash && a.command == "BURST" && a.event == DummyEvent::Hit);
         CHECK(d.mashing());
         CHECK(d.step(obs(false, true), c, rng).kind == DummyOrder::None);
         auto b = d.step(obs(false, false, false, false, true), c, rng);
-        CHECK(b.kind == DummyOrder::StopMash && b.fired && b.event == DummyEvent::Burst);
+        CHECK(b.kind == DummyOrder::StopMash && b.fired && b.event == DummyEvent::Hit);
         CHECK(!d.mashing());
         for (int i = 0; i < 20; ++i) CHECK(d.step(obs(false, false, false, false, true), c, rng).kind == DummyOrder::None);
         CHECK(d.step(obs(true, false), c, rng).kind == DummyOrder::None);
@@ -1621,34 +1718,35 @@ TEST(dummy_director_burst) {
         CHECK(e.kind == DummyOrder::StopMash && !e.fired);
         CHECK(!d.mashing());
     }
+    const std::vector<std::pair<std::string, int>> both{{"BURST", 100000000}, {"236A", 1}};  // ほぼ必ずバースト。出せないときは 236A
     {   // 紫電一閃のような、バーストできない技からのコンボ: その間は入れず、できるようになった瞬間に入れる
         auto locked = obs(false, true);
         locked.burstReady = false;
         DummyConfig h = c;
-        h.hit.commands = {{"236A", 1}};
+        h.hit.commands = both;
         DummyDirector d;
         CHECK(d.step(locked, h, rng).command == "236A");         // できない間は「くらい後の行動」
         for (int i = 0; i < 100; ++i) CHECK(d.step(locked, h, rng).kind == DummyOrder::None);
-        CHECK(d.step(obs(false, true), h, rng).command == "ACD");
+        CHECK(d.step(obs(false, true), h, rng).command == "BURST");
         CHECK(d.step(locked, h, rng).kind == DummyOrder::StopMash);  // 入れている途中でできなくなったら、すぐ切り替える
         CHECK(d.step(locked, h, rng).command == "236A");
-        CHECK(d.step(obs(false, true), h, rng).command == "ACD");
+        CHECK(d.step(obs(false, true), h, rng).command == "BURST");
         CHECK(d.step(obs(false, false, false, false, true), h, rng).fired);
         CHECK(d.step(obs(false, true), h, rng).command == "236A");   // 出したあとは、このコンボではもう出さない
         // 印で分からず空振りに終わっても、次の攻撃をもらったらまた試す
         auto hit = obs(false, true);
         hit.newHit = true;
         DummyDirector e;
-        CHECK(e.step(hit, c, rng).command == "ACD");
+        CHECK(e.step(hit, c, rng).command == "BURST");
         for (int i = 0; i < 30; ++i) CHECK(e.step(obs(false, true), c, rng).kind == DummyOrder::None);
         CHECK(e.step(hit, c, rng).kind == DummyOrder::None);         // 入れている間の追撃で、待つ時間を数え直す
         for (int i = 0; i < c.burstWindow - 1; ++i) CHECK(e.step(obs(false, true), c, rng).kind == DummyOrder::None);
         CHECK(e.step(obs(false, true), c, rng).kind == DummyOrder::StopMash);
         for (int i = 0; i < 50; ++i) CHECK(e.step(obs(false, true), c, rng).kind == DummyOrder::None);
-        CHECK(e.step(hit, c, rng).command == "ACD");
+        CHECK(e.step(hit, c, rng).command == "BURST");
         // 確率は 1 コンボに 1 回だけ決める（追撃のたびに引き直さない）
         DummyConfig z = c;
-        z.burst = 50;
+        z.hit.chance = 50;
         int n = 0;
         for (int i = 0; i < 400; ++i) {
             DummyDirector f;
@@ -1660,15 +1758,15 @@ TEST(dummy_director_burst) {
     }
     {   // 出せなかったら「くらい後の行動」に戻る
         DummyConfig h = c;
-        h.hit.commands = {{"236A", 1}};
+        h.hit.commands = both;
         DummyDirector d;
-        CHECK(d.step(obs(false, true), h, rng).command == "ACD");
+        CHECK(d.step(obs(false, true), h, rng).command == "BURST");
         DummyOrder o;
         for (int i = 0; i < 60 && o.kind != DummyOrder::StopMash; ++i) o = d.step(obs(false, true), h, rng);
         auto a = d.step(obs(false, true), h, rng);
         CHECK(a.kind == DummyOrder::StartMash && a.command == "236A" && a.event == DummyEvent::Hit);
         DummyDirector d2;  // 硬直が短くて終わってしまったとき
-        CHECK(d2.step(obs(false, true), h, rng).command == "ACD");
+        CHECK(d2.step(obs(false, true), h, rng).command == "BURST");
         CHECK(d2.step(obs(true, false), h, rng).kind == DummyOrder::StopMash);
         auto b = d2.step(obs(true, false), h, rng);
         CHECK(b.kind == DummyOrder::StartMash && b.command == "236A");
@@ -1677,7 +1775,7 @@ TEST(dummy_director_burst) {
         const auto burst = obs(false, false, false, false, true);
         for (int how = 0; how < 2; ++how) {
             DummyDirector d;
-            CHECK(d.step(obs(false, true), c, rng).command == "ACD");
+            CHECK(d.step(obs(false, true), c, rng).command == "BURST");
             CHECK(d.step(burst, c, rng).kind == DummyOrder::StopMash);
             for (int i = 0; i < 30; ++i) d.step(burst, c, rng);
             CHECK(d.step(obs(false, false), c, rng).kind == DummyOrder::None);  // 着地の硬直
@@ -1690,11 +1788,11 @@ TEST(dummy_director_burst) {
             auto end = obs(how == 0, false, false, how == 1);  // 動けるようになる / 受け身を取る
             end.ukemi = how == 1;
             d.step(end, c, rng);
-            CHECK(d.step(obs(false, true), c, rng).command == "ACD");
+            CHECK(d.step(obs(false, true), c, rng).command == "BURST");
         }
         // その間も「くらい後の行動」は出す
         DummyConfig h = c;
-        h.hit.commands = {{"236A", 1}};
+        h.hit.commands = both;
         DummyDirector d;
         d.step(burst, h, rng);
         CHECK(d.step(obs(false, true), h, rng).command == "236A");
@@ -1705,7 +1803,7 @@ TEST(dummy_director_burst) {
         DummyConfig w = c;
         w.wakeup.commands = {{"2A", 1}};
         DummyDirector d;
-        CHECK(d.step(fall, w, rng).command == "ACD");
+        CHECK(d.step(fall, w, rng).command == "BURST");
         CHECK(d.step(fall, w, rng).kind == DummyOrder::None);
         // 出せないまま着地したらやめて、起き上がりの行動に戻る
         CHECK(d.step(obs(false, true, false, true), w, rng).kind == DummyOrder::StopMash);
@@ -1718,15 +1816,14 @@ TEST(dummy_director_burst) {
         CHECK(d.step(obs(true, false), c, rng).kind == DummyOrder::None);
         for (int i = 0; i < 30; ++i) CHECK(d.step(thrown, c, rng).kind == DummyOrder::None);
         CHECK(!d.mashing());
-        CHECK(d.step(obs(false, true), c, rng).command == "ACD");
+        CHECK(d.step(obs(false, true), c, rng).command == "BURST");
         // コンボの途中で投げられた: 入れていたバーストをすぐ止め、投げのあとにまた入れる
         auto s = d.step(thrown, c, rng);
         CHECK(s.kind == DummyOrder::StopMash && !s.fired && !d.mashing());
         CHECK(d.step(thrown, c, rng).kind == DummyOrder::None);
-        CHECK(d.step(obs(false, true), c, rng).command == "ACD");
+        CHECK(d.step(obs(false, true), c, rng).command == "BURST");
         // 「くらい後」の技に C+D があるときも同じ。無ければ流したままでよい
         DummyConfig h = c;
-        h.burst = 0;
         h.hit.commands = {{"214214CD", 1}};
         DummyDirector e;
         CHECK(e.step(thrown, h, rng).kind == DummyOrder::None);
@@ -1751,14 +1848,14 @@ TEST(dummy_director_burst) {
         DummyConfig g = c;
         g.guard.commands = {{"623C", 1}};
         CHECK(d.step(obs(false, false, true), g, rng).command == "623C");
-        CHECK(d.step(obs(false, true), g, rng).command == "ACD");
+        CHECK(d.step(obs(false, true), g, rng).command == "BURST");
     }
     {   // 0% なら出さない、50% ならだいたい半分
         DummyConfig z = c;
-        z.burst = 0;
+        z.hit.chance = 0;
         DummyDirector d;
         CHECK(d.step(obs(false, true), z, rng).kind == DummyOrder::None);
-        z.burst = 50;
+        z.hit.chance = 50;
         int hits = 0;
         for (int i = 0; i < 400; ++i) {
             DummyDirector e;
@@ -1766,6 +1863,156 @@ TEST(dummy_director_burst) {
         }
         CHECK(hits > 150 && hits < 250);
     }
+}
+
+// 行動に選ぶバースト: 同じ A+C+D が、起き上がりの動作中とガード・のけぞりの硬直の間はリバーサルバースト、そのあとはマックスバースト（シャドウ暴走）になる
+TEST(dummy_burst_choice) {
+    DummyConfig c;
+    c.playState = AddrExpr::parse("$main+0x10");
+    c.playSlot = AddrExpr::parse("$main+0x14");
+    c.recordData = AddrExpr::parse("$main+0x100");
+    std::mt19937 rng(3);
+    const DummyObs free = [] { DummyObs o; o.valid = true; return o; }();
+    auto with = [&](auto f) { DummyObs o = free; o.actionable = false; f(o); return o; };
+    const auto hit = with([](DummyObs& o) { o.hitstun = o.reversal = true; }), block = with([](DummyObs& o) { o.blockstun = true; });
+    const auto lie = with([](DummyObs& o) { o.wakeupState = o.reversal = true; }), rise = with([](DummyObs& o) { o.wakeupState = o.rising = o.reversal = true; });
+    const auto burst = with([](DummyObs& o) { o.burstState = true; }), none = with([](DummyObs&) {});
+    auto freeInv = free; freeInv.reversal = true;                       // 動けるが、投げ無敵が残っている
+    {   // リバーサルバースト: 寝ている間は待ち、起き上がりの動作に入ったら入れる
+        DummyConfig h = c; h.wakeup.commands = {{"BURST", 1}};
+        DummyDirector d;
+        for (int i = 0; i < 10; ++i) CHECK(d.step(hit, h, rng).kind == DummyOrder::None);
+        for (int i = 0; i < 10; ++i) CHECK(d.step(lie, h, rng).kind == DummyOrder::None);
+        auto a = d.step(rise, h, rng);
+        CHECK(a.kind == DummyOrder::StartMash && a.command == "BURST" && a.event == DummyEvent::Wakeup);
+        CHECK(d.step(rise, h, rng).kind == DummyOrder::None);
+        auto b = d.step(burst, h, rng);
+        CHECK(b.kind == DummyOrder::StopMash && b.fired);
+        for (int i = 0; i < 40; ++i) CHECK(d.step(free, h, rng).kind == DummyOrder::None);
+        // 遅らせる: 起き上がりの動作が始まってから 7F 後
+        h.wakeup.delay = 7;
+        DummyDirector e;
+        e.step(lie, h, rng);
+        for (int i = 0; i < 7; ++i) CHECK(e.step(rise, h, rng).kind == DummyOrder::None);
+        CHECK(e.step(rise, h, rng).command == "BURST");
+        // 出ないまま動けるようになったら、すぐ止める（マックスバーストに化けない）
+        auto s = e.step(free, h, rng);
+        CHECK(s.kind == DummyOrder::StopMash && !s.fired && !e.mashing());
+        for (int i = 0; i < 60; ++i) CHECK(e.step(free, h, rng).kind == DummyOrder::None);
+        // 遅らせすぎたら出さない
+        h.wakeup.delay = 30;
+        DummyDirector f;
+        for (int i = 0; i < 16; ++i) CHECK(f.step(rise, h, rng).kind == DummyOrder::None);
+        DummyOrder last;
+        for (int i = 0; i < 60; ++i) { auto o = f.step(free, h, rng); CHECK(o.kind == DummyOrder::None || o.kind == DummyOrder::Skipped); if (o.kind != DummyOrder::None) last = o; }
+        CHECK(last.kind == DummyOrder::Skipped && last.command == "BURST");
+        // 起き上がりの動作中に出せない受け身でも、動けるようになって投げ無敵があれば入れる
+        h.wakeup.delay = 0;
+        auto ukemi = rise; ukemi.reversal = false;
+        DummyDirector k;
+        for (int i = 0; i < 10; ++i) CHECK(k.step(ukemi, h, rng).kind == DummyOrder::None);
+        CHECK(k.step(freeInv, h, rng).command == "BURST");
+        CHECK(k.step(free, h, rng).kind == DummyOrder::StopMash);
+        // ゲージが無ければ入れない
+        auto no = rise; no.burstReady = false;
+        DummyDirector n;
+        for (int i = 0; i < 10; ++i) CHECK(n.step(no, h, rng).kind == DummyOrder::None);
+        CHECK(!n.mashing());
+    }
+    {   // ガード後のリバーサルバースト: ガード硬直の間に入れる。硬直が終わったら、もう入れない
+        auto guard = block; guard.reversal = true;
+        DummyConfig h = c; h.guard.commands = {{"BURST", 1}};
+        DummyDirector d;
+        auto a = d.step(guard, h, rng);
+        CHECK(a.kind == DummyOrder::StartMash && a.command == "BURST" && a.event == DummyEvent::Guard);
+        CHECK(d.step(burst, h, rng).fired);
+        h.guard.delay = 5;
+        DummyDirector e;
+        for (int i = 0; i < 5; ++i) CHECK(e.step(guard, h, rng).kind == DummyOrder::None);
+        CHECK(e.step(guard, h, rng).command == "BURST");
+        auto s = e.step(free, h, rng);
+        CHECK(s.kind == DummyOrder::StopMash && !s.fired && s.event == DummyEvent::Guard);
+        DummyDirector f;                                              // 硬直より長く遅らせたら出さない
+        for (int i = 0; i < 3; ++i) f.step(guard, h, rng);
+        for (int i = 0; i < 40; ++i) CHECK(f.step(free, h, rng).kind != DummyOrder::StartMash);
+        DummyDirector g;                                              // のけぞり中・ダウン中には入れない
+        for (int i = 0; i < 20; ++i) CHECK(g.step(hit, h, rng).kind == DummyOrder::None && g.step(lie, h, rng).kind == DummyOrder::None);
+    }
+    {   // くらい後のリバーサルバーストを遅らせる: 食らってから 7F 後。のけぞりが先に終わったら出さない
+        DummyConfig h = c; h.hit.commands = {{"BURST", 1}}; h.hit.delay = 7;
+        DummyDirector d;
+        for (int i = 0; i < 7; ++i) CHECK(d.step(hit, h, rng).kind == DummyOrder::None);
+        CHECK(d.step(hit, h, rng).command == "BURST" && d.step(burst, h, rng).fired);
+        for (int i = 0; i < 40; ++i) CHECK(d.step(free, h, rng).kind == DummyOrder::None);
+        DummyDirector f;
+        for (int i = 0; i < 5; ++i) f.step(hit, h, rng);
+        auto s = f.step(free, h, rng);
+        CHECK(s.kind == DummyOrder::Skipped && s.command == "BURST");
+        for (int i = 0; i < 40; ++i) CHECK(f.step(free, h, rng).kind == DummyOrder::None);
+    }
+    {   // マックスバースト: のけぞり・ガード・ダウン・投げ無敵の間は何も入れず、全部終わった瞬間に入れる
+        DummyConfig h = c;
+        h.hit.commands = h.guard.commands = h.wakeup.commands = {{"ACD", 1}};
+        struct { DummyObs o; DummyEvent e; } cases[] = {{hit, DummyEvent::Hit}, {block, DummyEvent::Guard}, {rise, DummyEvent::Wakeup}};
+        for (auto& k : cases) {
+            DummyDirector d;
+            for (int i = 0; i < 20; ++i) CHECK(d.step(k.o, h, rng).kind == DummyOrder::None);
+            for (int i = 0; i < 3; ++i) CHECK(d.step(none, h, rng).kind == DummyOrder::None);  // 印は消えたが、まだ動けない
+            for (int i = 0; i < 5; ++i) CHECK(d.step(freeInv, h, rng).kind == DummyOrder::None);
+            auto a = d.step(free, h, rng);
+            CHECK(a.kind == DummyOrder::StartMash && a.command == "ACD" && a.event == k.e);
+            auto b = d.step(burst, h, rng);
+            CHECK(b.kind == DummyOrder::StopMash && b.fired && b.event == k.e);
+            CHECK(d.step(free, h, rng).kind == DummyOrder::None);
+        }
+        DummyDirector d;                                              // 入れている間に食らったら、すぐ止める
+        d.step(hit, h, rng);
+        CHECK(d.step(free, h, rng).kind == DummyOrder::StartMash && d.step(hit, h, rng).kind == DummyOrder::StopMash);
+        DummyDirector w;                                              // 投げ無敵を待っている間に食らったら、その硬直で決め直す
+        w.step(rise, h, rng);
+        CHECK(w.step(freeInv, h, rng).kind == DummyOrder::None && w.step(hit, h, rng).kind == DummyOrder::None);
+        CHECK(w.step(free, h, rng).event == DummyEvent::Hit);
+        DummyDirector e;                                              // ゲージが無ければ入れない（クイックエスケープに化ける）
+        auto no = free; no.burstReady = false;
+        e.step(hit, h, rng);
+        auto s = e.step(no, h, rng);
+        CHECK(s.kind == DummyOrder::Skipped && s.command == "ACD" && !e.mashing());
+        h.hit.delay = 5;
+        DummyDirector f;
+        f.step(hit, h, rng);
+        for (int i = 0; i < 5; ++i) CHECK(f.step(free, h, rng).kind == DummyOrder::None);
+        CHECK(f.step(free, h, rng).command == "ACD");
+    }
+    {   // 起き上がりで 2 つを半分ずつ
+        DummyConfig h = c; h.wakeup.commands = {{"BURST", 1}, {"ACD", 1}};
+        int blue = 0, gold = 0;
+        for (int i = 0; i < 400; ++i) {
+            DummyDirector d;
+            if (d.step(rise, h, rng).command == "BURST") { ++blue; continue; }
+            d.step(rise, h, rng);
+            gold += d.step(free, h, rng).command == "ACD";
+        }
+        CHECK(blue > 150 && blue < 250 && blue + gold == 400);
+    }
+    // 名前と設定
+    CHECK(menuActionLabel("BURST") == "リバーサルバースト" && menuActionLabel("ACD") == "マックスバースト" && menuActionLabel("ACD", true) == "シャドウ暴走" && menuActionLabel("BURST", true) == "リバーサルバースト");
+    CHECK(parseDummyCommand("BURST", nullptr) == parseDummyCommand("ACD", nullptr) && dummyIsMaxBurst("5ACD") && !dummyIsMaxBurst("236ACD") && !dummyIsMaxBurst("AC"));
+    const auto& p = DummyMenu::presets();
+    CHECK(std::count(p.begin(), p.end(), "ACD") == 1 && std::count(p.begin(), p.end(), "BURST") == 1);
+    std::vector<std::string> warn;
+    auto i = DummyConfig::fromIni(Ini::parse("[dummy]\nwakeup_commands = BURST:70, ACD:30\nguard_commands = BURST\nhit_commands = BURST\nrecord_data = $main+0x100\nplay_state = $main+0x10\nplay_slot = $main+0x14\n"), &warn);
+    CHECK(i.wakeup.commands.size() == 2 && i.guard.commands.size() == 1 && i.hit.commands.size() == 1 && warn.empty() && i.usesBurst() && !c.usesBurst());
+    bool saved = false;
+    for (auto& [k, v] : DummyMenu::iniValues(i)) saved |= k == "wakeup_commands" && v == "BURST:70, ACD:30";
+    CHECK(saved);
+    // のけぞり中だけの印は、動けるようになってからは見ない
+    FakeMemory m;
+    m.set<int32_t>(0x210000960ull, 1);
+    auto l = DummyConfig::fromIni(Ini::parse("[dummy]\nburst_lock_hit = 0x960:i32!=0\n"), nullptr);
+    CHECK(!l.burstReady(m, 0x210000000ull) && l.burstReady(m, 0x210000000ull, false));
+    warn.clear();
+    const auto def = DummyConfig::fromIni(defaultIni(), &warn);
+    CHECK(warn.empty() && def.burstLocksHit.size() == 2 && def.burstLocks.size() == 7 && def.burstReversal.size() == 5);
 }
 
 TEST(dummy_burst_ready) {
@@ -1789,9 +2036,68 @@ TEST(dummy_burst_ready) {
     CHECK(warn.size() == 2 && c.burstLocks.empty());
 }
 
+TEST(integration_dummy_max_burst) {
+    for (const char* state : {"CmnActBurst", "CmnActHeatUp"}) {  // マックスバースト / シャドウ暴走
+        FakeGame g;
+        g.ini += "\n[dummy]\nplay_state = $main+0x5000\nplay_slot = $main+0x5004\nhit_commands = ACD\nstart_on = true\nburst_gauge = $main+0x100\nburst_reversal = 0x60:i32>0\n"
+                 "state_name = 0x100\nrecord_data = $main+0x8000\nrecord_stride = 0x12D4\nrecord_frames = 2400\ncommand_slot = 5\n";
+        const uint64_t ST = FakeGame::MAIN + 0x5000, REC5 = FakeGame::MAIN + 0x8000 + 4 * 0x12D4;
+        g.m.set<int32_t>(ST, 0); g.m.set<int32_t>(ST + 4, 0);
+        g.m.set<int32_t>(FakeGame::MAIN + 0x104, 1000000);
+        for (int i = 0; i < 0x12D4; ++i) g.m.set<uint8_t>(REC5 + i, 0);
+        auto name = [&](const std::string& n) { for (size_t i = 0; i < 40; ++i) g.m.set<uint8_t>(FakeGame::P2 + 0x100 + i, i < n.size() ? static_cast<uint8_t>(n[i]) : 0); };
+        auto hit = [&](bool on) { name(on ? "CmnActDamage" : "CmnActStand"); g.m.set<uint32_t>(FakeGame::P2 + 0x20, on ? 0 : 1); g.m.set<int32_t>(FakeGame::P2 + 0x24, on ? 1 : 0); };
+        g.m.set<int32_t>(FakeGame::P2 + 0x60, 0);
+        hit(false);
+        std::vector<std::string> warn;
+        Controller c = makeController(g, &warn);
+        CHECK(warn.empty());
+        double t = 0;
+        auto run = [&](int n) { for (int i = 0; i < n; ++i) { c.tick(g.m, t, 1920, 1080, &g.m); t += 1.0 / 60; } };
+        run(5);
+        hit(true); run(10);
+        CHECK(g.m.get<int32_t>(ST) == 0);                 // のけぞっている間は入れない
+        g.m.set<int32_t>(FakeGame::P2 + 0x60, 3); hit(false); run(4);
+        CHECK(g.m.get<int32_t>(ST) == 0);                 // 投げ無敵が残っている間も入れない
+        g.m.set<int32_t>(FakeGame::P2 + 0x60, 0); run(1);
+        CHECK(g.m.get<int32_t>(ST) == 3 && g.m.get<uint16_t>(REC5 + 20) == (5 | 0xD0));
+        name(state); g.m.set<uint32_t>(FakeGame::P2 + 0x20, 0); run(1);
+        CHECK(g.m.get<int32_t>(ST) == 0 && c.dummyFired() == 1);
+        g.m.set<int32_t>(FakeGame::MAIN + 0x104, 0);      // 使ったのでゲージが無い
+        hit(false); run(3); hit(true); run(5); hit(false); run(5);
+        CHECK(g.m.get<int32_t>(ST) == 0 && c.dummyFired() == 1);
+    }
+}
+
+TEST(integration_dummy_reversal_burst) {
+    FakeGame g;
+    g.ini += "\n[dummy]\nplay_state = $main+0x5000\nplay_slot = $main+0x5004\nwakeup_commands = BURST\nstart_on = true\nburst_reversal = 0x60:i32>0\n"
+             "state_name = 0x100\nrecord_data = $main+0x8000\nrecord_stride = 0x12D4\nrecord_frames = 2400\ncommand_slot = 5\n";
+    const uint64_t ST = FakeGame::MAIN + 0x5000, REC5 = FakeGame::MAIN + 0x8000 + 4 * 0x12D4;
+    g.m.set<int32_t>(ST, 0); g.m.set<int32_t>(ST + 4, 0);
+    for (int i = 0; i < 0x12D4; ++i) g.m.set<uint8_t>(REC5 + i, 0);
+    auto state = [&](const std::string& n, bool act, int inv) {
+        for (size_t i = 0; i < 40; ++i) g.m.set<uint8_t>(FakeGame::P2 + 0x100 + i, i < n.size() ? static_cast<uint8_t>(n[i]) : 0);
+        g.m.set<uint32_t>(FakeGame::P2 + 0x20, act ? 1 : 0); g.m.set<int32_t>(FakeGame::P2 + 0x24, 0); g.m.set<int32_t>(FakeGame::P2 + 0x60, inv);
+    };
+    state("CmnActStand", true, 0);
+    std::vector<std::string> warn;
+    Controller c = makeController(g, &warn);
+    CHECK(warn.empty());
+    double t = 0;
+    auto run = [&](int n) { for (int i = 0; i < n; ++i) { c.tick(g.m, t, 1920, 1080, &g.m); t += 1.0 / 60; } };
+    run(5);
+    state("CmnActDownSleep", false, 1); run(10);
+    CHECK(g.m.get<int32_t>(ST) == 0);
+    state("CmnActDownGetUp", false, 1); run(1);
+    CHECK(g.m.get<int32_t>(ST) == 3 && g.m.get<uint16_t>(REC5 + 20) == (5 | 0xD0));
+    state("CmnActBurst", false, 0); run(1);
+    CHECK(g.m.get<int32_t>(ST) == 0 && c.dummyFired() == 1);
+}
+
 TEST(integration_dummy_burst) {
     FakeGame g;
-    g.ini += "\n[dummy]\nplay_state = $main+0x5000\nplay_slot = $main+0x5004\nburst_chance = 100\nstart_on = true\n"
+    g.ini += "\n[dummy]\nplay_state = $main+0x5000\nplay_slot = $main+0x5004\nhit_commands = BURST\nstart_on = true\n"
              "state_name = 0x100\nrecord_data = $main+0x8000\nrecord_stride = 0x12D4\nrecord_frames = 2400\ncommand_slot = 5\n";
     const uint64_t ST = FakeGame::MAIN + 0x5000, SL = FakeGame::MAIN + 0x5004, REC5 = FakeGame::MAIN + 0x8000 + 4 * 0x12D4;
     g.m.set<int32_t>(ST, 0);
@@ -1851,6 +2157,8 @@ TEST(menu_switch_with_pad) {
     c.onAction(Action::ToggleDummy);
     CHECK(c.menuOpen());
     c.onMenuKey(MenuKey::Backspace);
+    CHECK(c.menuOpen());                              // B では閉じない（行動を戻すボタン）
+    c.onMenuKey(MenuKey::K0);
     CHECK(!c.menuOpen());
     c.switchMenu(g.m);                                // 最後に使ったのはダミーの行動
     CHECK(c.menuOpen() && !c.scene().menuOpen());
@@ -1933,6 +2241,7 @@ SceneConfig sceneCfg() {
         "info=$main+0xD0DDF0\nnet=$main+0x9153E0\nvs_ctr=$main+0x1490960\ntasks=$main+0xD0EF58\nload_task_vtable=0x599250\nselect=$main+0xEC1BC0\n[bgm_names]\n68=テスト曲\n"));
 }
 void sceneMem(FakeMemory& m, int mode, int load) {
+    m.set<int32_t>(G + 0x94, 12);
     m.set<int32_t>(G + 0x8C, 2); m.set<int32_t>(G + 0x90, mode); m.set<int32_t>(G + 0xBD0, 0); m.set<int32_t>(G + 0x4A8, 12); m.set<int32_t>(G + 0x4AC, 32);
     m.set<int32_t>(N + 0x2D4, 0);
     m.set<int32_t>(V + 8, 0); m.set<int32_t>(V + 0x190, 0);
@@ -1984,7 +2293,7 @@ TEST(menu_window_model) {
     CHECK(off == 2);
     DummyConfig c; bool on = false; DummyMenu d;
     d.handle(MenuKey::Toggle, c, on);
-    for (int i = 0; i < 20; ++i) { CHECK(selected(d.window(c, on)) == i); d.handle(MenuKey::Down, c, on); }
+    for (int i = 0; i < 19; ++i) { CHECK(selected(d.window(c, on)) == i); d.handle(MenuKey::Down, c, on); }
     CHECK(selected(d.window(c, on)) == 0);
 }
 TEST(char_menu_keeps_choice_while_switching) {
@@ -2057,7 +2366,7 @@ TEST(arcade_stick_menu_buttons) {
     CHECK(gameBitsToPad(0x8) == 0x4 && gameBitsToPad(0x2) == 0x8);   // 左・右
     CHECK(gameBitsToPad(0x1000) == 0x1000 && gameBitsToPad(0x2000) == 0x2000);
     CHECK(gameBitsToPad(0xC000) == 0x0300 && gameBitsToPad(0x2000000) == 0x20);
-    CHECK(gameBitsToPad(0x1000000) == 0);                            // START では何も起きない
+    CHECK(gameBitsToPad(0x1000000) == 0x10);                         // START = 閉じる
 }
 TEST(vs_skip_arcade_stick) {
     FakeMemory m; sceneMem(m, 9, 3);
@@ -2109,7 +2418,9 @@ TEST(char_change_apply) {
     CHECK(m.get<int32_t>(G + 0x468) == 7);
     m.set<int32_t>(G + 0xBD0, 0); s.tick(m, &m, false);
     CHECK(m.get<int32_t>(G + 0x468) == 3);
-    vsFrames(s, m, 3);                                // 読み直しの対戦カードは押さなくても飛ぶ
+    vsFrames(s, m, 60);                               // 読み直しの対戦カードも、押すまで飛ばない
+    CHECK(m.get<int32_t>(V + 0x190) == 0);
+    vsFrames(s, m, 6, 2);
     CHECK(m.get<int32_t>(V + 0x190) == 0x1000);
 }
 TEST(char_change_looks_stage_bgm) {
@@ -2186,7 +2497,7 @@ TEST(char_change_refused) {
 namespace {
 SceneConfig quickCfg(const std::string& more = "") {
     return SceneConfig::fromIni(Ini::parse(
-        "[scene]\nvs_skip=true\nvs_skip_modes=9\nchar_change=true\nchar_color_max=28\nquick_training=true\nquick_scenes=25\n"
+        "[scene]\nvs_skip=true\nvs_skip_modes=9\nchar_change=true\nchar_color_max=28\nquick_training=true\nquick_scenes=25\nquick_title=8,4\n"
         "info=$main+0xD0DDF0\nnet=$main+0x9153E0\nvs_ctr=$main+0x1490960\ntasks=$main+0xD0EF58\nload_task_vtable=0x599250\nselect=$main+0xEC1BC0\n" + more));
 }
 void menuMem(FakeMemory& m) {
@@ -2196,7 +2507,38 @@ void menuMem(FakeMemory& m) {
     m.set<int32_t>(G + 0x490, 1);
 }
 Permissions menuPerm() { Permissions p; p.category = ModeCategory::Menu; p.sound = true; return p; }
+void titleMem(FakeMemory& m) { menuMem(m); m.set<int32_t>(G + 0x90, 8); m.set<int32_t>(G + 0x94, 4); m.set<int32_t>(G + 0x8C, 2); m.set<int32_t>(G + 0xC6C, 0); }
 }  // namespace
+TEST(quick_training_starts_from_title) {
+    FakeMemory m; titleMem(m);
+    SceneControl s(quickCfg("quick_last=3,1,5,6,-1, 4,0,2,2,7, 33,68,1\nstages_owned=12,33\n[tools]\nbgm_owned=0,68\n"));
+    const Permissions p;                                 // タイトル画面のモードは一覧に無い（不明の扱い）
+    CHECK(s.quickReady(m, p) && !s.atMainMenu(m, p));    // アップデートのお知らせは、これまでどおりメインメニューだけ
+    CHECK(s.openMenu(m, p) && s.quick() && s.pick(0).chara == 3 && s.stage() == 33 && s.side() == 1 && m.writes == 0);
+    CHECK(s.onKey(MenuKey::Enter) && s.apply(m, m, p));
+    CHECK(m.get<int32_t>(G + 0x90) == 9 && m.get<int32_t>(G + 0xBD0) == 5 && m.get<int32_t>(G + 0x454) == 3 && m.get<int32_t>(G + 0x4A8) == 33 && m.get<int32_t>(G + 0x180) == 1);
+    CHECK(!s.quickReady(m, p));
+}
+TEST(quick_training_title_refused) {
+    auto no = [](auto change, Permissions p, SceneConfig c) {
+        FakeMemory m; titleMem(m); change(m);
+        const int before = m.writes;
+        SceneControl s(c);
+        CHECK(!s.quickReady(m, p) && !s.openMenu(m, p) && m.writes == before);
+    };
+    auto same = [](FakeMemory&) {};
+    no([](FakeMemory& m) { m.set<int32_t>(G + 0xBD4, 1); m.set<int32_t>(G + 0x8C, 0); }, {}, quickCfg());  // 起動の途中（ロゴの前）
+    no([](FakeMemory& m) { m.set<int32_t>(G + 0x8C, 0); }, {}, quickCfg());                                 // もうボタンが押されて、メニューへ向かっている
+    for (int sc : {0, 1, 2, 3, 7, 25}) no([sc](FakeMemory& m) { m.set<int32_t>(G + 0x94, sc); }, {}, quickCfg());  // ロゴなど
+    for (int mode : {0, 3, 4, 7, 9, 13, 17}) no([mode](FakeMemory& m) { m.set<int32_t>(G + 0x90, mode); }, {}, quickCfg());
+    no([](FakeMemory& m) { m.set<int32_t>(G + 0x98, 25); }, {}, quickCfg());
+    no([](FakeMemory& m) { m.set<int32_t>(G + 0xBD0, 2); }, {}, quickCfg());
+    no([](FakeMemory& m) { m.set<int32_t>(N, 1); }, {}, quickCfg());
+    no([](FakeMemory& m) { m.set<int32_t>(N + 0x2D4, 1); }, {}, quickCfg());
+    { Permissions p; p.category = ModeCategory::Online; no(same, p, quickCfg()); }
+    { auto c = quickCfg(); c.quickTitle.clear(); no(same, {}, c); }
+    { auto c = quickCfg(); c.quick = false; no(same, {}, c); }
+}
 TEST(quick_training_starts_from_menu) {
     FakeMemory m; menuMem(m);
     SceneControl s(quickCfg("quick_last=3,1,5,6,-1, 4,0,2,2,7, 33,68,1\nstages_owned=12,33\n[tools]\nbgm_owned=0,68\n"));
@@ -2213,8 +2555,10 @@ TEST(quick_training_starts_from_menu) {
     CHECK(m.get<int32_t>(G + 0x1B0) == 3 && m.get<int32_t>(G + 0x1B8) == 5 && m.get<int32_t>(G + 0x1BC) == 6 && m.get<int32_t>(G + 0x1C0) == -1 && m.get<int32_t>(G + 0x1E8) == 1);
     CHECK(m.get<int32_t>(G + 0x38C) == 4 && m.get<int32_t>(G + 0x390) == 0x15 && m.get<int32_t>(G + 0x39C) == 7 && m.get<int32_t>(G + 0x3C4) == 1);
     CHECK(!s.quickReady(m, menuPerm()));                 // 頼んだあとは、もう一度は頼めない
-    m.set<int32_t>(G + 0xBD0, 0); vsFrames(s, m, 3);
-    CHECK(m.get<int32_t>(V + 0x190) == 0x1000);          // 対戦カードは飛ばす
+    m.set<int32_t>(G + 0xBD0, 0); vsFrames(s, m, 60);
+    CHECK(m.get<int32_t>(V + 0x190) == 0);               // 対戦カードは、押すまで飛ばない
+    vsFrames(s, m, 6, 2);
+    CHECK(m.get<int32_t>(V + 0x190) == 0x1000);
 }
 TEST(quick_training_menu_rows) {
     FakeMemory m; menuMem(m);
@@ -2234,6 +2578,94 @@ TEST(quick_training_menu_rows) {
         SceneControl t(quickCfg(bad));
         CHECK(t.openMenu(m, menuPerm()) && t.pick(0).chara == 0 && t.pick(1).chara == 1 && t.side() == 0);
     }
+}
+TEST(char_menu_music_files) {  // 取り込んだ曲も HOME の「曲」で選べる。ゲームに書くのは、前からのゲームの曲
+    FakeMemory m; sceneMem(m, 9, 3);
+    const uint64_t S = 0x140000000ull + 0xEC1BC0;
+    m.set<int32_t>(S + 0x4C8, 0); m.set<int32_t>(S + 0x740, 0);
+    for (int i = 0; i < 40; ++i) m.set<int32_t>(S + 0x3EC + 4 * static_cast<uint64_t>(i), 0);
+    m.set<int32_t>(G + 0x4A8, 12); m.set<int32_t>(G + 0x4AC, 68);
+    SceneConfig c = sceneCfg();
+    c.stagesOwned = {12, 20};
+    c.bgmOwned = {0, 13, 68};
+    SceneControl s(c);
+    const int A = 0x10000, B = 0x10001;
+    auto shows = [&](const char* t) { for (auto& l : s.menuLines()) if (l.find(t) != std::string::npos) return true; return false; };
+    s.setFiles({{A, "あの曲"}, {B, "この曲"}}, -1);
+    CHECK(s.openMenu(m, trainingPerm()) && s.bgm() == 68);
+    for (int i = 0; i < 11; ++i) s.onKey(MenuKey::Down);
+    s.onKey(MenuKey::Right); CHECK(s.bgm() == A && shows("あの曲") && shows("4 / 5"));
+    s.onKey(MenuKey::Right); s.onKey(MenuKey::Right); CHECK(s.bgm() == 0);
+    s.onKey(MenuKey::Left); CHECK(s.bgm() == B);
+    // ツールへ移っている間に、曲が消えた・変わった
+    s.hideMenu(); s.setFiles({{A, "あの曲"}}, -1); CHECK(s.openMenu(m, trainingPerm()) && s.bgm() == 68);
+    s.hideMenu(); s.setFiles({{A, "あの曲"}, {B, "この曲"}}, B); CHECK(s.openMenu(m, trainingPerm()) && s.bgm() == B);
+    m.set<int32_t>(G + 0x4AC, 13);
+    CHECK(s.apply(m, m, trainingPerm()) && s.bgm() == B && m.get<int32_t>(G + 0x4AC) == 68);
+    // 鳴らすことにしている曲が、最初から選ばれている
+    m.set<int32_t>(G + 0xBD0, 0);
+    SceneControl u(c);
+    u.setFiles({{A, "あの曲"}}, A);
+    CHECK(u.openMenu(m, trainingPerm()) && u.bgm() == A);
+    FakeMemory q; menuMem(q);                          // メインメニューから直接始めるとき
+    SceneControl w(quickCfg("quick_last=3,1,5,6,-1, 4,0,2,2,7, 33,68,0\nstages_owned=12,33\n"));
+    w.setFiles({{A, "あの曲"}}, A);
+    CHECK(w.openMenu(q, menuPerm()) && w.bgm() == A);
+    CHECK(w.onKey(MenuKey::Enter) && w.apply(q, q, menuPerm()) && q.get<int32_t>(G + 0x4AC) == 68);
+}
+TEST(char_menu_hides_work_stage) {  // ゲームが作業用のステージ（0 番）にいても、一覧に出さず、覚えない
+    FakeMemory m; sceneMem(m, 9, 3);
+    const uint64_t S = 0x140000000ull + 0xEC1BC0;
+    m.set<int32_t>(S + 0x4C8, 4); m.set<int32_t>(S + 0x740, 0);
+    const int32_t ids[4] = {12, 0x1000, 20, 33};
+    for (int i = 0; i < 40; ++i) m.set<int32_t>(S + 0x3EC + 4 * static_cast<uint64_t>(i), i < 4 ? ids[i] : 0);
+    m.set<int32_t>(G + 0x4A8, 0); m.set<int32_t>(G + 0x4AC, 68);
+    SceneConfig c = sceneCfg();
+    c.quick = true;
+    c.stagesOwned = {0, 12, 20, 33};                   // 前の版が保存した内容
+    c.last = QuickPick::parse("0,0,0,0,-1, 0,0,1,0,-1, 0,0,0");
+    SceneControl s(c);
+    auto value = [&] { for (auto& r : s.menuWindow().rows) if (r.label == "ステージ") return r.value + " " + r.sub; return std::string(); };
+    CHECK(s.openMenu(m, trainingPerm()) && s.stage() == 12 && value() == stageName(12) + " 1 / 3");
+    for (int i = 0; i < 10; ++i) s.onKey(MenuKey::Down);
+    for (int want : {20, 33, 12}) { s.onKey(MenuKey::Right); CHECK(s.stage() == want); }
+    for (auto& kv : s.remember(m, 0)) {
+        if (kv.first == "stages_owned") CHECK(kv.second == "12, 20, 33");
+        if (kv.first == "quick_last") CHECK(QuickPick::parse(kv.second)->stage == 12);
+    }
+    m.set<int32_t>(S + 0x4C8, 0);                      // ゲームの一覧が無いとき（直接始めたあと）
+    SceneControl t(c);
+    CHECK(t.openMenu(m, trainingPerm()) && t.stage() == 12);
+    FakeMemory q; menuMem(q);
+    SceneControl u(quickCfg("quick_last=0,0,0,0,-1, 0,0,1,0,-1, 0,0,0\nstages_owned=0,12,20\n"));
+    CHECK(u.openMenu(q, menuPerm()) && u.stage() == 12);
+    SceneControl w(quickCfg(""));                      // 何も覚えていないとき
+    CHECK(w.openMenu(q, menuPerm()) && w.stage() == 12);
+}
+TEST(char_select_starts_quick) {  // キャラ選択の画面では、読み直しではなく「直接始める」にする（参加・選び終わりの記録もそろえる）
+    for (int scene : {6, 7}) {
+        FakeMemory m; menuMem(m);
+        m.set<int32_t>(G + 0x90, 9); m.set<int32_t>(G + 0x94, scene); m.set<int32_t>(G + 0x4A8, 0);
+        m.set<int32_t>(G + 0x468, 0); m.set<int32_t>(G + 0x490, 0);
+        SceneControl s(quickCfg("quick_last=3,1,5,6,-1, 4,0,2,2,7, 33,68,0\nstages_owned=12,33\n"));
+        CHECK(s.quickReady(m, trainingPerm()) && !s.inBattle(m));
+        CHECK(s.openMenu(m, trainingPerm()) && s.quick() && s.pick(0).chara == 3 && s.stage() == 33 && m.writes == 0);
+        CHECK(s.onKey(MenuKey::Enter) && s.apply(m, m, trainingPerm()));
+        CHECK((m.get<int32_t>(G + 0x468) & 1) && m.get<int32_t>(G + 0x180) == 1 && m.get<int32_t>(G + 0x1B0) == 3 && m.get<int32_t>(G + 0x1E8) == 1);
+        CHECK(m.get<int32_t>(G + 0x4A8) == 33 && m.get<int32_t>(G + 0xBD0) == 5);
+    }
+    // 対戦カードなど、ほかの場面では何もしない。試合中に開いた画面のままキャラ選択に戻ったら、決定しても読み直さない
+    FakeMemory m; menuMem(m);
+    m.set<int32_t>(G + 0x90, 9); m.set<int32_t>(G + 0x94, 0xB);
+    SceneControl s(quickCfg("stages_owned=12,33\n"));
+    CHECK(!s.openMenu(m, trainingPerm()) && !s.menuOpen());
+    m.set<int32_t>(G + 0x94, 12);
+    CHECK(s.openMenu(m, trainingPerm()) && !s.quick());
+    m.set<int32_t>(G + 0x94, 7);
+    m.writes = 0;
+    CHECK(!s.apply(m, m, trainingPerm()) && m.writes == 0);
+    m.set<int32_t>(G + 0x98, 0xB);                      // もう次の場面へ進んでいる
+    CHECK(!s.quickReady(m, trainingPerm()));
 }
 TEST(quick_training_refused) {
     auto no = [](auto change, Permissions p, SceneConfig c) {
@@ -2276,7 +2708,7 @@ TEST(quick_training_remembers) {
     CHECK(s.remember(m, 1).empty());                     // 変わっていなければ書かない
     CHECK(m.writes == 0);
     const auto def = SceneConfig::fromIni(defaultIni());
-    CHECK(def.quick && def.quickScenes == std::vector<int64_t>{25});
+    CHECK(def.quick && def.quickScenes == std::vector<int64_t>{25} && (def.quickTitle == std::vector<int64_t>{8, 4}));
 }
 
 // ---------------------------------------------------------------- 練習の道具
@@ -3401,7 +3833,9 @@ TEST(music_files_and_tools) {
     c.onToolAction(Action::ToggleTools, g.m, &g.m);
     run(200);
     CHECK(!c.takeBgm());
-    // キャラを変えて読み直したら、もう一度鳴らす。ゲームの曲を選び直していたら鳴らさない
+    auto savedSong = [&] { std::string v = "-"; for (auto& x : c.takeToolIni()) if (x.key == "training_bgm_file") v = x.value; return v; };
+    CHECK(savedSong() == escapeName("曲.M4A") && savedSong() == "-");
+    // キャラを変えて読み直したら、もう一度鳴らす
     auto reload = [&] {
         const auto p = g.m.get<uint64_t>(FakeGame::MAIN + 0x2000);
         g.m.set<uint64_t>(FakeGame::MAIN + 0x2000, 0);
@@ -3413,7 +3847,86 @@ TEST(music_files_and_tools) {
     CHECK(reload() == id);
     CHECK(!c.takeBgm());
     g.m.set<int32_t>(ToolGame::INFO + 0x4AC, 5);
-    CHECK(!reload() && !reload());
+    CHECK(reload() == id);
+    // 次に起動したときも、トレーニングに入ると鳴る。1 回だけ
+    auto fresh = [&](const std::string& name) {
+        ColorGame h;
+        h.ini.insert(h.ini.find("[tools]\n") + 8, "training_bgm_file = " + escapeName(name) + "\n");
+        Controller d = makeController(h, nullptr);
+        d.setBgmUsable(true);
+        d.music().setDir(dir);
+        d.music().refresh();
+        std::vector<std::string> got;
+        auto go = [&](int k, int mode) {
+            h.m.set<int32_t>(FakeGame::MAIN + 0x1000, mode);
+            for (int i = 0; i < k; ++i, t += 1.0 / 60) { h.m.set<int32_t>(FakeGame::P1 + 8, static_cast<int32_t>(t * 60)); d.tick(h.m, t, 1920, 1080, &h.m); if (auto x = d.takeBgm()) got.push_back(d.music().title(*x)); }
+        };
+        go(300, 5);
+        const size_t first = got.size();
+        d.bgmFailed();                       // 鳴らせなくても、同じトレーニングの間は繰り返さない
+        go(300, 5);
+        CHECK(got.size() == first);
+        go(700, 0); go(300, 5);             // 出て、入り直した
+        CHECK(got.size() == first * 2);
+        return got;
+    };
+    CHECK((fresh("曲.M4A") == std::vector<std::string>{"曲", "曲"}));
+    CHECK(fresh("消した曲.mp3").empty() && fresh("").empty());
+    // HOME の画面で選んでも、覚えて鳴らす。ゲームの曲に戻したら忘れる
+    {
+        ColorGame h;
+        constexpr uint64_t I = ToolGame::INFO;
+        h.ini.insert(h.ini.find("[scene]\n") + 8, "char_change = true\nnet = $main+0x48000\nvs_ctr = $main+0x48800\ntasks = $main+0x48900\nload_task_vtable = 1\n");
+        for (uint64_t o = 0x454; o < 0x4A4; o += 4) h.m.set<int32_t>(I + o, 0);
+        h.m.set<int32_t>(I + 0x8C, 2); h.m.set<int32_t>(I + 0x90, 9); h.m.set<int32_t>(I + 0x94, 12); h.m.set<int32_t>(I + 0xBD0, 0); h.m.set<int32_t>(FakeGame::MAIN + 0x48000 + 0x2D4, 0);
+        h.m.set<int32_t>(FakeGame::MAIN + 0x48000, 0);
+        Controller d = makeController(h, nullptr);
+        d.setBgmUsable(true);
+        d.music().setDir(dir);
+        auto go = [&](int k) { std::string got; for (int i = 0; i < k; ++i, t += 1.0 / 60) { h.m.set<int32_t>(FakeGame::P1 + 8, static_cast<int32_t>(t * 60)); d.tick(h.m, t, 1920, 1080, &h.m); if (auto x = d.takeBgm()) got += d.music().title(*x) + ";"; } return got; };
+        auto saved = [&] { std::string v = "-"; for (auto& x : d.takeToolIni()) if (x.key == "training_bgm_file") v = x.value; return v; };
+        auto choose = [&](const std::string& want) {
+            h.m.set<int32_t>(I + 0xBD0, 0);
+            d.toggleCharMenu(h.m);
+            CHECK(d.scene().menuOpen());
+            for (int i = 0; i < 11; ++i) d.onCharKey(MenuKey::Down, h.m, &h.m);
+            auto now = [&] { for (auto& r : d.scene().menuWindow().rows) if (r.label == "曲") return r.value; return std::string(); };
+            for (int i = 0; i < 10 && now() != want; ++i) d.onCharKey(MenuKey::Right, h.m, &h.m);
+            CHECK(now() == want);
+            d.onCharKey(MenuKey::Enter, h.m, &h.m); d.onCharKey(MenuKey::Enter, h.m, &h.m);
+            CHECK(!d.scene().menuOpen());
+        };
+        CHECK(go(200).empty());
+        choose("曲");
+        CHECK(saved() == escapeName("曲.M4A") && h.m.get<int32_t>(I + 0x4AC) == 7 && go(100).empty() && go(300) == "曲;" && go(300).empty());
+        choose(bgmName(9));
+        CHECK(saved().empty() && h.m.get<int32_t>(I + 0x4AC) == 9 && go(400).empty());
+    }
+    {   // タイトル画面（一覧に無いモード）でも追加できる。鳴らしはしない
+        ColorGame h;
+        Controller d = makeController(h, nullptr);
+        d.setBgmUsable(true);
+        d.music().setDir(dir);
+        h.m.set<int32_t>(FakeGame::MAIN + 0x1000, 99);
+        for (int i = 0; i < 10; ++i) d.tick(h.m, i / 60.0, 1920, 1080, &h.m);
+        CHECK(d.perm().category == ModeCategory::Unknown && !d.pauseUsable());
+        d.onToolAction(Action::ToggleTools, h.m, &h.m);
+        goRow(d, h.m, "曲を追加");
+        d.onToolKey(MenuKey::Enter, h.m, &h.m);
+        CHECK(d.consumeMusicPick());
+        d.musicAdded(h.m, {"曲.M4A"}, false);
+        CHECK(!d.takeBgm() && d.toolsWindow().caption == "曲を追加しました");
+    }
+    // ツールでゲームの曲を選び直したら、もう鳴らさない
+    (void)c.takeToolIni();
+    c.onToolAction(Action::ToggleTools, g.m, &g.m);
+    goRow(c, g.m, "曲");
+    CHECK(shown("曲") == "曲");
+    for (int i = 0; i < 10 && shown("曲") != bgmName(7); ++i) c.onToolKey(MenuKey::Right, g.m, &g.m);
+    c.onToolKey(MenuKey::Enter, g.m, &g.m);
+    CHECK(c.takeBgm() == 7 && savedSong().empty());
+    c.onToolAction(Action::ToggleTools, g.m, &g.m);
+    CHECK(!reload());
     fs::remove_all(dir);
 }
 
@@ -3481,6 +3994,12 @@ TEST(share_in_online_match) {
         for (int i = 0; i < 300; ++i, t += 1.0 / 60) { l.pal[0].reset(); l.pal[3].reset(); d.tick(g[0].m, t, 1920, 1080, &g[0].m); other.tick(t, n2.end[1], n2.end[0].id, &l, -1); }
         CHECK(body(0, 1) == b);  // この mod が最初に見た色（前の Controller が付けた色）に戻る
         run(60);
+    }
+    for (auto& x : c) {                              // ログの文: 自分と相手の色の数・画面に付いた数・曲
+        const std::string s = x->shareNote();
+        CHECK((s.find("カラー 3（変えた色の表 2") != std::string::npos && s.find("カラー 3（変えた色の表 1") != std::string::npos));
+        CHECK(s.find("相手") != std::string::npos && s.find(bgmName(7)) != std::string::npos && s.find("書けなかった") == std::string::npos);
+        CHECK(s.find("画面に付いた数 0") == std::string::npos);
     }
     CHECK(songs[0] == std::vector<int>{7} && songs[1] == std::vector<int>{7});  // 片方が選んだ曲が、両方で 1 回鳴る
     // 両方が選んだら 1P の曲。相手が持っていない曲は、相手のほうでは鳴らない
@@ -3636,6 +4155,423 @@ TEST(online_card_skip_needs_both) {
     }
 }
 
+// 対戦中の入室のお知らせ
+struct JoinGame : CardPair {
+    std::map<uint64_t, std::string> names;
+    int asked = 0;
+    static constexpr uint64_t kBase = 0x0110000100000010ull;  // 0 と 1 が対戦している 2 人、2 以降がほかの人
+    static uint64_t card(int i) { return R + 0x18478 + 0xA0 * static_cast<uint64_t>(i); }
+    FakeMemory& m() { return g[0].m; }
+    Controller& ctl() { return *c[0]; }
+    explicit JoinGame(const char* ini = "", int host = 1) : CardPair(ini, "") {
+        for (int i = 0; i < 8; ++i) for (int k = 0; k < 0xA0; ++k) m().set<uint8_t>(card(i) + k, 0);
+        m().set<int32_t>(R + 0x18430, 1);
+        m().set<uint64_t>(R + 0x18978, card(0)); m().set<uint64_t>(R + 0x18980, card(host));
+        m().set<uint64_t>(R + 0x189B0, card(0)); m().set<uint64_t>(R + 0x189B8, card(1));
+        put(0, 0, -1); put(1, 1, 30);
+        ctl().setNameOf([this](uint64_t id) { ++asked; auto it = names.find(id); return it == names.end() ? std::string() : it->second; });
+    }
+    void put(int slot, int who, int ping) {
+        m().set<uint16_t>(card(slot) + 2, 2); m().set<uint64_t>(card(slot) + 8, kBase + static_cast<uint64_t>(who)); m().set<int16_t>(card(slot) + 0x62, static_cast<int16_t>(ping));
+    }
+    void leave(int slot) { m().set<uint16_t>(card(slot) + 2, 0); }
+    void sec(double s) { for (const double end = t + s; t < end; t += 1.0 / 60) ctl().tick(m(), t, 1920, 1080, &m()); }
+    const std::vector<JoinLine>& lines() { return ctl().joins().lines(); }
+};
+
+// 再戦: 2 台ぶんの偽のゲーム。結果の画面 → 部屋 → キャラ選択を、本物と同じ番号で進める
+struct RematchPair : CardPair {
+    static constexpr uint64_t SEL = FakeGame::MAIN + 0x760000, CONF = FakeGame::MAIN + 0x761000, POP = FakeGame::MAIN + 0x762000;
+    int ready[2] = {0, 0}, pressed[2] = {0, 0}, edges[2] = {0, 0};
+    bool last[2] = {false, false};
+    uint32_t lastBits[2] = {0, 0};
+    std::vector<uint32_t> keys[2];                 // 自動で押したボタンの順
+    std::function<void(int, uint32_t)> onKey;      // 偽のゲームの反応
+    static uint64_t card(int i) { return R + 0x18478 + 0xA0 * static_cast<uint64_t>(i); }
+    RematchPair(const char* on0 = "rematch = true\n", const char* on1 = "rematch = true\n") : CardPair(on0, on1) {
+        for (int p = 0; p < 2; ++p) {
+            auto& m = g[p].m;
+            for (int i = 0; i < 8; ++i) for (int k = 0; k < 0xA0; ++k) m.set<uint8_t>(card(i) + k, 0);
+            for (int i = 0; i < 2; ++i) { m.set<uint16_t>(card(i) + 2, 2); m.set<uint64_t>(card(i) + 8, n.end[i].id); m.set<uint32_t>(card(i) + 0x38, 0x1002u | static_cast<uint32_t>(i)); }
+            m.set<uint64_t>(R + 0x189B0, card(0)); m.set<uint64_t>(R + 0x189B8, card(1)); m.set<uint64_t>(R + 0x18978, card(p));
+            m.set<int32_t>(R + 0x18430, 1); m.set<uint32_t>(R + 0x18460, 0x10); m.set<uint8_t>(R + 0x1846A, 0);
+            m.set<int32_t>(Q, 7); m.set<int32_t>(Q + 4, 0x53); m.set<int32_t>(Q + 0x1C, 1); m.set<int32_t>(Q + 0xAC, 0); m.set<int32_t>(Q + 0xBC, 0);
+            for (int i = 0; i < 2; ++i) m.set<int32_t>(SEL + 0x37C + 4 * i, 2);
+            m.set<int32_t>(CONF, 2);
+            for (int i = 0; i < 0x40; ++i) m.set<uint8_t>(POP + 0x20 + i, 0);
+            m.set<int32_t>(POP + 0x230, 0);
+            g[p].ini.insert(g[p].ini.find("[scene]\n") + 8, "select = $main+0x760000\nconfirm = $main+0x761000\npopup = $main+0x762000\n");
+            c[p] = std::make_unique<Controller>(makeController(g[p], nullptr));
+            c[p]->setShareTransport(&n.end[p]);
+        }
+    }
+    void sec(double s, bool with1 = true) {
+        for (const double end = t + s; t < end; ) {
+            run(1, with1);
+            for (int p = 0; p < 2; ++p) {
+                if (c[p]->takeRoomReady()) { ++ready[p]; if (accept) for (auto& x : g) flag(x.m, p, 8, true); }
+                const uint32_t bits = c[p]->rematch().press();
+                if (bits && bits != lastBits[p]) keys[p].push_back(bits);
+                lastBits[p] = bits;
+                if (onKey && bits) onKey(p, bits);
+                const bool now = bits != 0;
+                pressed[p] += now;
+                edges[p] += now && !last[p];
+                last[p] = now;
+            }
+        }
+    }
+    bool accept = true;
+    static void flag(FakeMemory& m, int i, uint32_t bit, bool on) { const auto v = m.get<uint32_t>(card(i) + 0x38); m.set<uint32_t>(card(i) + 0x38, on ? v | bit : v & ~bit); }
+    void popup(int p, const char* name, bool open) {
+        for (size_t i = 0; i <= std::strlen(name); ++i) g[p].m.set<char>(POP + 0x20 + i, name[i]);
+        g[p].m.set<int32_t>(POP + 0x230, open);
+    }
+    void picks(int a, int b) { for (auto& x : g) { x.m.set<int32_t>(SEL + 0x37C, a); x.m.set<int32_t>(SEL + 0x380, b); } }
+    void result() { scene(0xC); sec(2); scene(0x1C); sec(1); }
+    void room() {
+        for (auto& x : g) { x.m.set<int32_t>(Q + 0x2D4, 0); x.m.set<int32_t>(Q + 4, 0x4F); for (int i = 0; i < 2; ++i) flag(x.m, i, 0x1008, false); }
+        scene(0x19);
+    }
+    void select() { for (auto& x : g) { x.m.set<int32_t>(Q + 0x2D4, 1); x.m.set<int32_t>(Q + 4, 0x53); } scene(7); }
+    void pad(int p, uint32_t b) { c[p]->onPad(b, g[p].m, &g[p].m); }
+    void key(int p, MenuKey k) { c[p]->onRematchKey(k, t); }
+    void both() { key(0, MenuKey::Enter); key(1, MenuKey::Enter); sec(0.5); }
+    Rematch::Phase phase(int p) { return c[p]->rematch().phase(); }
+};
+
+TEST(rematch_needs_both_and_plays_through) {
+    using P = Rematch::Phase;
+    {
+        RematchPair x;
+        x.sec(2);
+        CHECK(x.phase(0) == P::Idle && !x.c[0]->anyMenuOpen());
+        const int w = x.g[0].m.writes;
+        x.scene(0xC); x.sec(1);
+        CHECK(x.phase(0) == P::Idle);
+        x.scene(0x1C); x.sec(0.3);
+        CHECK(x.phase(0) == P::Ask && x.phase(1) == P::Ask && x.c[0]->anyMenuOpen());
+        x.key(0, MenuKey::Enter);                    // 出た直後の連打では決まらない
+        CHECK(x.phase(0) == P::Ask);
+        x.sec(0.7);
+        x.key(0, MenuKey::Enter); x.sec(0.3);
+        CHECK(x.phase(0) == P::Wait && x.phase(1) == P::Ask);
+        CHECK(uiText(x.c[1]->rematch().window())[1].find("相手は") != std::string::npos);
+        x.pad(1, 0x1000); x.sec(0.1); x.pad(1, 0); x.sec(0.1);  // A は何でもない
+        CHECK(x.phase(1) == P::Ask);
+        x.pad(1, 0x2000); x.sec(0.1); x.pad(1, 0); x.sec(0.3);  // ゲームの決定（B）で「はい」
+        CHECK(x.phase(0) == P::Agreed && x.phase(1) == P::Agreed && !x.c[0]->anyMenuOpen());
+        x.sec(0.5);
+        CHECK(!x.ready[0] && x.edges[0] == 1 && x.edges[1] == 1);  // 結果の画面を送る。1 回だけ
+        CHECK(x.c[0]->rematch().cover() && x.c[0]->rematch().stage() == 0);
+        x.popup(0, "RSLTPOP_SERVERACCESS", true); x.sec(4);
+        CHECK(x.edges[0] == 1 && x.edges[1] == 2);   // 知らない案内には答えない。何も起きなければ、もう一度押す
+        CHECK(!x.c[0]->rematch().cover() && x.c[0]->rematch().notice() != x.c[1]->rematch().notice());
+        x.popup(0, "RSLTPOP_SERVERACCESS", false); x.sec(10);
+        CHECK(x.edges[0] == 1 && x.edges[1] == 3 && x.c[0]->rematch().cover());
+        x.pressed[0] = x.pressed[1] = x.edges[0] = x.edges[1] = 0;
+        x.room(); x.sec(0.5);
+        CHECK(!x.ready[0] && x.phase(0) == P::Room);
+        x.sec(0.5);
+        CHECK(x.ready[0] == 1 && x.ready[1] == 1 && x.phase(0) == P::Ready);
+        x.sec(4);
+        CHECK(x.ready[0] == 1 && !x.pressed[0]);     // 1 回だけ
+        x.select(); x.sec(0.2);
+        CHECK(x.phase(0) == P::Select && !x.pressed[0]);
+        x.sec(1);
+        CHECK(x.edges[0] >= 3 && x.edges[1] >= 3);
+        for (auto& g : x.g) g.m.set<int32_t>(RematchPair::SEL + 0x37C, 6);  // 1P が決まった
+        x.sec(0.1);
+        const int a = x.pressed[0], b = x.pressed[1];
+        x.sec(1);
+        CHECK(x.pressed[0] == a && x.pressed[1] > b);
+        x.picks(8, 7); x.sec(0.1);                   // 2P がステージを選び、1P は待つ
+        const int a7 = x.pressed[0], b7 = x.pressed[1];
+        x.sec(1);
+        CHECK(x.pressed[0] == a7 && a7 == a && x.pressed[1] > b7);
+        x.picks(9, 9); x.sec(0.1);
+        x.scene(0xB); x.sec(1);
+        const int d = x.pressed[1];
+        x.scene(0xC); x.sec(3);
+        CHECK(x.pressed[1] == d && x.pressed[0] == a && x.phase(0) == P::Idle && x.phase(1) == P::Idle);
+        CHECK(x.g[0].m.writes == w && x.c[0]->rematch().notice().empty());   // メモリには書かない
+        x.scene(0x1C); x.sec(1);                     // 次の試合のあとも、また聞く
+        CHECK(x.phase(0) == P::Ask && x.phase(1) == P::Ask && x.c[0]->rematch().count() == 1);
+    }
+    {
+        RematchPair x;                               // 片方が断る
+        x.result();
+        x.key(0, MenuKey::Enter); x.sec(0.3);
+        x.key(1, MenuKey::Up); x.key(1, MenuKey::Enter); x.sec(0.5);
+        CHECK(!x.c[0]->rematch().cover());
+        CHECK(x.phase(0) == P::Idle && x.phase(1) == P::Idle && !x.c[0]->rematch().notice().empty());
+        x.room(); x.sec(5); x.select(); x.sec(5);
+        CHECK(!x.ready[0] && !x.ready[1] && !x.pressed[0] && !x.pressed[1]);
+    }
+    {
+        RematchPair x;                               // ゲームの取り消し（D）で「いいえ」。開いたときから押したままのボタンでは決まらない
+        x.scene(0xC); x.sec(2); x.pad(0, 0x8000); x.pad(1, 0x2000); x.scene(0x1C); x.sec(2);
+        CHECK(x.phase(0) == P::Ask && x.phase(1) == P::Ask);
+        x.pad(0, 0); x.sec(0.1); x.pad(0, 0x8000); x.sec(0.3);
+        CHECK(x.phase(0) == P::Idle && x.phase(1) == P::Idle);
+    }
+    {
+        RematchPair x;                               // 答えないまま時間切れ
+        x.result();
+        x.key(0, MenuKey::Enter); x.sec(13);
+        CHECK(x.phase(0) == P::Idle && x.phase(1) == P::Idle && !x.c[0]->anyMenuOpen());
+    }
+    for (const char* off : {"", "rematch = false\nshare = off\n"}) {   // 片方がオフ
+        RematchPair x("rematch = true\n", off);
+        x.result(); x.sec(2);
+        CHECK(x.phase(0) == P::Idle && x.phase(1) == P::Idle);
+    }
+}
+
+// リプレイを保存するかの確認: 選んでおいたとおりに答える
+TEST(rematch_answers_replay_question) {
+    constexpr uint64_t CUR = RematchPair::POP + 0x274;
+    for (int kind = 0; kind < 6; ++kind) {
+        RematchPair x;
+        const bool save = kind == 1 || kind == 2;
+        for (auto& g : x.g) g.m.set<int32_t>(CUR, 1);
+        int answer = -1;
+        x.result();
+        if (save) x.key(0, MenuKey::Down);
+        x.both();
+        x.onKey = [&](int p, uint32_t b) {
+            auto& m = x.g[p].m;
+            if (p || answer >= 0 || !m.get<int32_t>(RematchPair::POP + 0x230)) return;
+            if (kind != 3 && b == (kind == 2 ? 8u : 1u)) m.set<int32_t>(CUR, 0);   // 縦に並んでいても、横でも
+            if (b == 0x2000) { answer = m.get<int32_t>(CUR); x.popup(0, "RSLTPOP_ASK_REPLAY_SAVE", false); }
+        };
+        x.sec(0.3);
+        x.keys[0].clear();
+        if (kind == 3) { x.g[0].m.set<int32_t>(CUR, 5); }                          // カーソルが読めない値なら押さない
+        x.popup(0, "RSLTPOP_ASK_REPLAY_SAVE", true); x.sec(0.2);
+        CHECK(x.keys[0].empty());
+        if (kind == 4) { x.pad(0, 4); x.sec(0.1); x.pad(0, 0); }                   // 本人が触ったら、本人に任せる
+        if (kind == 5) x.c[0]->onToolAction(Action::ToggleTools, x.g[0].m, &x.g[0].m);  // 別の画面を開いている間も押さない
+        x.sec(3);
+        if (kind < 3) {
+            CHECK(answer == (save ? 0 : 1));
+            CHECK((x.keys[0] == (kind == 0 ? std::vector<uint32_t>{0x2000} : kind == 1 ? std::vector<uint32_t>{1, 0x2000} : std::vector<uint32_t>{1, 8, 0x2000})));
+            x.keys[0].clear(); x.sec(6);
+            CHECK(x.keys[0].empty() && x.c[0]->rematch().cover());                 // 答えたあとは、もう押さない
+        } else {
+            CHECK(answer == -1 && x.keys[0].empty());
+            x.sec(2);
+            CHECK(!x.c[0]->rematch().cover() && !x.c[0]->rematch().notice().empty());
+        }
+    }
+    {
+        RematchPair x;                               // 覆う画面: 部屋で案内が出たら外す。終わったら外す
+        x.result(); x.both(); x.room(); x.sec(0.3);
+        CHECK(x.c[0]->rematch().cover() && x.c[0]->rematch().stage() == 1);
+        x.g[0].m.set<int32_t>(CardPair::Q + 0xBC, 5); x.sec(0.1);
+        CHECK(!x.c[0]->rematch().cover() && x.c[1]->rematch().cover());
+        x.g[0].m.set<int32_t>(CardPair::Q + 0xBC, 0); x.sec(2);
+        CHECK(x.c[0]->rematch().cover() && x.c[0]->rematch().stage() == 2);
+        x.select(); x.sec(0.2);
+        CHECK(x.c[0]->rematch().cover() && x.c[0]->rematch().stage() == 3);
+        x.popup(0, "OTHER", true); x.sec(0.1);
+        CHECK(!x.c[0]->rematch().cover());
+        x.pad(1, 8); x.sec(0.1);
+        CHECK(!x.c[1]->rematch().cover());
+        x.popup(0, "OTHER", false); x.scene(0xB); x.sec(0.1);
+        CHECK(!x.c[0]->rematch().cover());
+    }
+}
+
+TEST(rematch_stops_when_things_differ) {
+    using P = Rematch::Phase;
+    for (int kind = 0; kind < 3; ++kind) {           // ランクマッチ・3 人部屋・観戦では聞かない
+        RematchPair x;
+        for (auto& g : x.g) {
+            if (kind == 0) g.m.set<int32_t>(CardPair::Q + 0x240, 0);
+            if (kind == 1) g.m.set<uint8_t>(CardPair::R + 0x18468, 3);
+            if (kind == 2) g.m.set<int32_t>(CardPair::Q + 0x2DC, 2);
+        }
+        x.result(); x.sec(1);
+        CHECK(x.phase(0) == P::Idle && x.phase(1) == P::Idle);
+    }
+    {
+        for (int conf : {1, 2}) {                    // 部屋でキャンセルを押したらやめる。決定とキャンセルは設定で入れ替わる
+            RematchPair x;
+            for (auto& g : x.g) g.m.set<int32_t>(RematchPair::CONF, conf);
+            const uint32_t yes = conf == 1 ? 0x8000 : 0x2000, no = conf == 1 ? 0x2000 : 0x8000;
+            x.result(); x.both(); x.room(); x.sec(0.3);
+            CHECK(x.c[0]->rematch().confirm() == yes);
+            x.pad(0, no); x.pad(1, yes); x.sec(0.1); x.pad(0, 0); x.pad(1, 0); x.sec(4);
+            CHECK(!x.ready[0] && x.phase(0) == P::Idle && x.ready[1] == 1);
+        }
+        RematchPair x;                               // 設定が読めなければ、ボタンは押さない
+        for (auto& g : x.g) g.m.set<int32_t>(RematchPair::CONF, 77);
+        x.result(); x.both(); x.sec(4); x.room(); x.sec(2); x.select(); x.sec(3);
+        CHECK(x.ready[0] == 1 && !x.pressed[0] && !x.pressed[1]);
+    }
+    {
+        RematchPair x;                               // 3 人目が入った・相手が抜けた・別の人になった
+        for (int kind = 0; kind < 3; ++kind) {
+            RematchPair y;
+            y.result(); y.both(); y.room(); y.sec(0.5);
+            auto& m = y.g[0].m;
+            if (kind == 0) m.set<uint8_t>(CardPair::R + 0x18468, 3);
+            if (kind == 1) m.set<uint16_t>(RematchPair::card(1) + 2, 0);
+            if (kind == 2) m.set<uint64_t>(RematchPair::card(1) + 8, y.n.end[1].id + 5);
+            y.sec(3);
+            CHECK(!y.ready[0] && y.phase(0) == P::Idle);
+        }
+    }
+    {
+        RematchPair x;                               // 部屋の画面が受け付けないうちは待つ。小窓・部屋主の設定変更・場面の途中
+        x.result(); x.both(); x.room();
+        x.g[0].m.set<int32_t>(CardPair::Q + 0xBC, 5);
+        x.g[1].m.set<uint8_t>(CardPair::R + 0x1846A, 0x20);
+        x.sec(3);
+        CHECK(!x.ready[0] && !x.ready[1] && x.phase(0) == P::Room);
+        x.g[0].m.set<int32_t>(CardPair::Q + 0xBC, 0);
+        x.g[1].m.set<uint8_t>(CardPair::R + 0x1846A, 0);
+        x.sec(0.2);
+        CHECK(x.ready[0] == 1 && x.ready[1] == 1);
+    }
+    {
+        RematchPair x;                               // 選んでも受け付けられなければ、3 回であきらめる
+        x.accept = false;
+        x.result(); x.both(); x.room(); x.sec(15);
+        CHECK(x.ready[0] == 3 && x.phase(0) == P::Idle);
+    }
+    {
+        RematchPair x;                               // 前の試合の印が残っている間は待ち、消えてから選ぶ
+        x.result(); x.both(); x.room();
+        for (auto& g : x.g) for (int i = 0; i < 2; ++i) RematchPair::flag(g.m, i, 0x1008, true);
+        x.sec(3);
+        CHECK(!x.ready[0] && x.phase(0) == P::Ready);
+        for (auto& g : x.g) for (int i = 0; i < 2; ++i) RematchPair::flag(g.m, i, 0x1008, false);
+        x.sec(1);
+        CHECK(x.ready[0] == 1 && x.phase(0) == P::Ready);
+        RematchPair::flag(x.g[0].m, 0, 8, false);    // 本人が取り消した
+        x.sec(5);
+        CHECK(x.ready[0] == 1 && x.phase(0) == P::Idle);
+    }
+    {
+        RematchPair x;                               // キャラ選択でレバーを触ったら、手で選ぶ
+        x.result(); x.both(); x.room(); x.sec(2); x.select(); x.sec(1);
+        CHECK(x.pressed[0] > 0);
+        x.pad(0, 8); x.sec(0.1);
+        const int a = x.pressed[0];
+        x.pad(0, 0); x.sec(2);
+        CHECK(x.pressed[0] == a && x.phase(0) == P::Idle && x.pressed[1] > 0);
+    }
+    {
+        RematchPair x;                               // 相手が部屋で準備完了にしないまま
+        x.result(); x.both(); x.room(); x.sec(31);
+        CHECK(x.phase(0) == P::Idle && x.ready[0] == 1);
+    }
+}
+
+TEST(join_notice_shows_who_came_in) {
+    {
+        JoinGame x;
+        x.names[JoinGame::kBase + 2] = " Ann\n ";
+        x.put(2, 3, 50);                        // 対戦の始めからいた人は知らせない
+        x.sec(3);
+        CHECK(x.lines().empty() && x.asked == 0);
+        const int w = x.m().writes, sent = x.n.end[0].sent;
+        x.put(3, 2, -1);
+        x.sec(0.3);
+        CHECK(x.lines().size() == 1 && x.lines()[0].name == "Ann" && x.lines()[0].ping == -1 && !x.lines()[0].toMe && !x.lines()[0].left);
+        x.sec(6);                               // ping がまだなら、5 秒を過ぎても待つ
+        CHECK(x.lines().size() == 1);
+        x.put(3, 2, 45);
+        x.sec(0.3);
+        CHECK(x.lines().size() == 1 && x.lines()[0].ping == 45);
+        x.sec(2);
+        CHECK(x.lines().size() == 1);
+        x.sec(1.2);
+        CHECK(x.lines().empty() && x.ctl().joins().joined() == 1);
+        x.sec(5);
+        CHECK(x.lines().empty() && x.m().writes == w && x.n.end[0].sent == sent);  // 1 回だけ。書き込みも送信もしない
+    }
+    {
+        JoinGame x("", 0);                      // 自分が部屋主。ping がすぐ分かれば 5 秒で消える。名前は後から分かることがある
+        x.sec(1);
+        x.put(2, 2, 120);
+        x.sec(0.3);
+        CHECK(x.lines().size() == 1 && x.lines()[0].toMe && x.lines()[0].name.empty() && x.lines()[0].ping == 120);
+        x.names[JoinGame::kBase + 2] = "Bob";
+        x.sec(0.2);
+        CHECK(x.lines()[0].name == "Bob");
+        x.sec(5);
+        CHECK(x.lines().empty());
+    }
+    {
+        JoinGame x;                             // ping が分からないまま出ていく・いつまでも分からない
+        x.sec(1);
+        x.put(2, 2, -1); x.sec(1);
+        x.leave(2); x.sec(0.3);
+        CHECK(x.lines().size() == 1 && x.lines()[0].left && x.lines()[0].ping == -1);
+        x.sec(5);
+        CHECK(x.lines().empty());
+        x.put(2, 2, -1); x.sec(0.3);            // 入り直したら、また知らせる
+        CHECK(x.lines().size() == 1 && !x.lines()[0].left && x.ctl().joins().joined() == 2);
+        x.sec(11);
+        CHECK(x.lines().size() == 1);
+        x.sec(2);
+        CHECK(x.lines().empty());
+    }
+    {
+        JoinGame x;                             // 一覧が一瞬読めない・一瞬消えるだけでは、知らせ直さない
+        x.sec(1);
+        x.leave(1); x.sec(0.5); x.put(1, 1, 30); x.sec(0.5);
+        x.m().set<int32_t>(JoinGame::R + 0x18430, 0); x.sec(5); x.m().set<int32_t>(JoinGame::R + 0x18430, 1);
+        x.leave(1); x.put(4, 1, 30);            // 札の場所が変わっても同じ人
+        x.sec(0.5);
+        CHECK(x.lines().empty());
+        for (int i = 0; i < 4; ++i) x.put(4 + i, 5 + i, 10);  // まとめて来たら 3 行まで
+        x.sec(0.3);
+        CHECK(x.lines().size() == 3);
+    }
+    // 出さない場面
+    auto never = [](const char* ini, auto&& change) {
+        JoinGame x(ini);
+        change(x);
+        x.sec(1);
+        x.put(2, 2, 40);
+        x.sec(1);
+        CHECK(x.lines().empty() && x.asked == 0);
+    };
+    never("join_notice = false\n", [](JoinGame&) {});
+    never("", [](JoinGame& x) { x.m().set<int32_t>(JoinGame::Q + 0x240, 0); });   // ランクマッチ
+    never("", [](JoinGame& x) { x.m().set<int32_t>(JoinGame::Q + 0x2DC, 2); });   // 観戦
+    never("", [](JoinGame& x) { x.m().set<int32_t>(JoinGame::Q + 0x2D4, 0); });   // 対戦中でない
+    {
+        JoinGame x;                             // 対戦が終わったら消える。次の対戦では、その間に来た人は知らせない
+        x.sec(1);
+        x.put(2, 2, -1); x.sec(0.3);
+        x.m().set<int32_t>(JoinGame::Q + 0x2D4, 0); x.sec(0.1);
+        CHECK(x.lines().empty());
+        x.put(3, 3, 20);
+        x.m().set<int32_t>(JoinGame::Q + 0x2D4, 1); x.sec(1);
+        CHECK(x.lines().empty() && x.ctl().joins().joined() == 0);
+        // ツールで切り替える
+        auto& m = x.m();
+        x.ctl().onToolAction(Action::ToggleTools, m, &m);
+        goRow(x.ctl(), m, "入室のお知らせ");
+        x.ctl().onToolKey(MenuKey::Right, m, &m);
+        bool saved = false;
+        for (auto& v : x.ctl().takeToolIni()) saved |= v.section == "online" && v.key == "join_notice" && v.value == "false";
+        CHECK(saved);
+        x.put(4, 4, 20); x.sec(1);
+        CHECK(x.lines().empty());
+    }
+    // 名前の整え方
+    CHECK(cleanName("a\tb\x7F" "c") == "abc" && cleanName("   ").empty() && cleanName("\xE3\x81").empty());
+    CHECK(cleanName("\xE2\x80\xAE" "abc\xE2\x81\xA6") == "abc" && cleanName("\xC2\x85x") == "x");
+    CHECK(cleanName("番長…") == "番長…" && cleanName(std::string(30, 'a')) == std::string(20, 'a') + "…");
+    CHECK(pingBars(59) == 4 && pingBars(60) == 3 && pingBars(199) == 2 && pingBars(200) == 1 && pingBars(300) == 0);
+}
+
 // ---------------------------------------------------------------- 言語
 
 // かな・漢字があるか（・や記号は数えない）
@@ -3654,6 +4590,199 @@ struct LangScope {  // 終わったら日本語に戻す
     ~LangScope() { setLang(Lang::Ja); }
 };
 
+// 入力遅延。ゲームの入力のやり取り（準備・書く・送る・受け取る・先読みの直し）を 2 台分まねて、2 人の使った入力が最後まで同じになるかを見る
+struct DelayPair : CardPair {
+    struct Packet { int at, round, count; std::vector<uint16_t> in; };
+    static constexpr int kStride = 0x2328;
+    std::deque<Packet> wire[2];             // p が受け取るもの
+    std::map<int, uint16_t> guess[2];       // 先読みで使った相手の入力
+    std::vector<uint16_t> used[2][2];       // [台][人] そのラウンドで最後に使われた入力
+    int now = 0, lag = 4;
+    uint32_t seed = 1;
+    int stuck[2] = {0, 0};
+    bool lostState = false;
+    bool changedConfirmed = false;          // 届いたと扱って使ったあとの入力が変わった（＝同期ずれ）
+    bool tickOn[2] = {true, true};
+    DelayPair(int a, int b, const char* more = "") : CardPair(cfg(a, more).c_str(), cfg(b, more).c_str()) {
+        for (auto& x : g) {
+            auto& m = x.m;
+            m.set<int32_t>(R + 0x183C4, 3); m.set<int32_t>(R + 0x183CC, 1); m.set<uint8_t>(R + 0x18394, 0); m.set<uint16_t>(R + 0x1839C, 777);
+            m.set<uint32_t>(R + 0x18384, 0x30A030A); m.set<uint32_t>(R + 0x18388, 0x3030303); m.set<int32_t>(R + 0x1838C, 0); m.set<int32_t>(R + 0x18390, 0);
+        }
+        loaded(0); loaded(1);
+    }
+    static std::string cfg(int v, const char* more) { return "input_delay = " + std::to_string(v) + "\n" + more; }
+    FakeMemory& m(int p) { return g[p].m; }
+    int table(int p) { return m(p).get<uint8_t>(R + 0x18394); }
+    uint64_t countAt(int p, int side) { return R + 0x18384 + (side + table(p) * 2) * 2; }
+    int count(int p, int side) { return m(p).get<uint16_t>(countAt(p, side)); }
+    uint64_t inputAt(int p, int side, int f) { return R + 0x6A44 + static_cast<uint64_t>((side + table(p) * 2) * kStride + f) * 2; }
+    int frame(int p) { return m(p).get<uint16_t>(R + 0x1839C); }
+    int own(int p) { return count(p, p) - frame(p); }
+    void tickMod(int p) { if (tickOn[p]) c[p]->tick(m(p), t, 1920, 1080, &m(p)); }
+    void prepare(int p, int round) {
+        const int t1 = table(p) ? 0 : 1;
+        m(p).set<uint8_t>(R + 0x18394, static_cast<uint8_t>(t1));
+        m(p).set<uint32_t>(R + 0x18384 + t1 * 4, 0x00030003); m(p).set<int32_t>(R + 0x1838C + t1 * 4, round);
+        m(p).set<uint16_t>(R + 0x1839C, 0); m(p).set<int32_t>(R + 0x183CC, 0);
+        for (int side : {0, 1}) for (int f = 0; f < 400; ++f) m(p).set<uint16_t>(inputAt(p, side, f), 0);
+        guess[p].clear();
+        used[p][0].assign(400, 0); used[p][1].assign(400, 0);
+    }
+    void receive(int p) {
+        while (!wire[p].empty() && wire[p].front().at <= now) {
+            const Packet k = wire[p].front();
+            wire[p].pop_front();
+            const int o = 1 - p, have = count(p, o);
+            if (k.round != m(p).get<int32_t>(R + 0x1838C + table(p) * 4) || k.count - have > 20 || k.count < have) continue;
+            for (size_t i = 0; i < k.in.size(); ++i) {
+                const int f = k.count - 1 - static_cast<int>(i);
+                const uint16_t old = m(p).get<uint16_t>(inputAt(p, o, f));
+                if (f < have && f < frame(p) && old != k.in[i]) changedConfirmed = true;
+                m(p).set<uint16_t>(inputAt(p, o, f), k.in[i]);
+            }
+            m(p).set<uint16_t>(countAt(p, o), static_cast<uint16_t>(k.count));
+        }
+        for (auto it = guess[p].begin(); it != guess[p].end();)  // 先読みが届いた入力と違えば巻き戻して直す
+            if (it->first < count(p, 1 - p)) { used[p][1 - p][static_cast<size_t>(it->first)] = m(p).get<uint16_t>(inputAt(p, 1 - p, it->first)); it = guess[p].erase(it); }
+            else ++it;
+    }
+    void step(int p, int round) {
+        const int f = frame(p), o = 1 - p;
+        if (count(p, o) > f) m(p).set<int32_t>(R + 0x183CC, 1);
+        else if (!m(p).get<int32_t>(R + 0x183CC)) { ++stuck[p]; return; }     // 相手の最初の入力を待つ
+        const int first = guess[p].empty() ? 0 : guess[p].begin()->first;     // ゲームは 0 を「先読みしていない」と扱う
+        if (first && f - first >= 12) return;                                 // 先読みの上限で待つ
+        if (!guess[p].empty() && f - guess[p].begin()->first >= 12) lostState = true;  // 戻る先の保存（12 個）が消える
+        if (count(p, o) <= f && count(p, o) == 0) lostState = true;           // 表の手前を読む
+        const int at = count(p, p);
+        seed = seed * 1103515245 + 12345;
+        m(p).set<uint16_t>(inputAt(p, p, at), static_cast<uint16_t>(1 + (seed >> 16 & 0x1FF)));  // ラウンドの一番始めから、でたらめに押し続ける
+        m(p).set<uint16_t>(countAt(p, p), static_cast<uint16_t>(at + 1));
+        Packet k{now + lag, round, at + 1, {}};
+        for (int i = 0; i < 20 && at - i >= 0; ++i) k.in.push_back(m(p).get<uint16_t>(inputAt(p, p, at - i)));
+        wire[o].push_back(k);
+        used[p][p][static_cast<size_t>(f)] = m(p).get<uint16_t>(inputAt(p, p, f));
+        const int have = count(p, o);
+        if (have <= f) guess[p][f] = 0;
+        used[p][o][static_cast<size_t>(f)] = m(p).get<uint16_t>(inputAt(p, o, have > f ? f : have - 1));
+        m(p).set<uint16_t>(R + 0x1839C, static_cast<uint16_t>(f + 1));
+    }
+    // start1 = 2 台目が何フレーム遅れて準備を終えるか
+    void playRound(int round, int frames, int start1) {
+        const int start = now;
+        bool ready[2] = {false, false};
+        for (int i = 0; i < frames + 60 + start1; ++i, ++now, t += 1.0 / 60)
+            for (int p : {0, 1}) {
+                receive(p);
+                if (!ready[p]) { if (now >= start + (p ? start1 : 0)) { prepare(p, round); ready[p] = true; } }
+                else if (frame(p) < frames) step(p, round);
+                tickMod(p);
+            }
+    }
+    bool same(int frames) {
+        for (int side : {0, 1}) for (int f = 0; f < frames; ++f) if (used[0][side][static_cast<size_t>(f)] != used[1][side][static_cast<size_t>(f)]) return false;
+        return true;
+    }
+    void enter() { scene(7); run(90); scene(0xB); run(60); scene(0xC); }
+};
+TEST(net_delay_keeps_both_sides_in_sync) {
+    for (int a = 0; a <= 6; ++a)
+        for (int b : {0, 1, 2, 3, 6})
+            for (int lag : {1, 4, 9}) {
+                DelayPair x(a, b);
+                x.lag = lag;
+                x.enter();
+                const int want = std::max(a, b), code = delayCode(want);
+                for (int r = 0; r < 3; ++r) {
+                    x.playRound(r + (r ? 0 : 7), 90, r ? lag % 3 : 5);
+                    CHECK(x.own(0) == want && x.own(1) == want);
+                    CHECK(x.same(90) && !x.changedConfirmed && !x.lostState && x.frame(0) == 90 && x.frame(1) == 90);
+                    CHECK(x.c[0]->netDelay().current() == code && x.c[1]->netDelay().current() == code && !x.c[0]->netDelay().failed() && !x.c[1]->netDelay().failed());
+                }
+                CHECK(x.c[0]->netDelay().rounds() == 3 && x.c[1]->netDelay().rounds() == 3);
+            }
+}
+TEST(net_delay_needs_both_and_the_right_room) {
+    using Edit = std::function<void(DelayPair&)>;
+    auto native = [](int a, int b, Edit edit, const char* more = "") {
+        DelayPair x(a, b, more);
+        edit(x);
+        x.scene(7); x.run(90); edit(x); x.scene(0xB); x.run(60); edit(x); x.scene(0xC);
+        x.playRound(7, 60, 3);
+        CHECK(x.own(0) == 3 && x.own(1) == 3 && x.same(60) && !x.changedConfirmed);
+        CHECK(!x.c[0]->netDelay().agreed() && !x.c[1]->netDelay().agreed());
+    };
+    native(-1, -1, [](DelayPair&) {});
+    native(0, -1, [](DelayPair&) {});
+    native(1, -1, [](DelayPair&) {});                                                             // 片方だけ
+    native(-1, 6, [](DelayPair&) {});
+    native(0, 0, [](DelayPair& x) { for (int p : {0, 1}) x.m(p).set<int32_t>(DelayPair::Q + 0x240, 0); });
+    native(0, 0, [](DelayPair& x) { for (int p : {0, 1}) x.m(p).set<uint8_t>(DelayPair::R + 0x18468, 3); });
+    native(1, 1, [](DelayPair& x) { for (int p : {0, 1}) x.m(p).set<int32_t>(DelayPair::Q + 0x240, 0); });   // ランクマッチ
+    native(1, 1, [](DelayPair& x) { for (int p : {0, 1}) x.m(p).set<uint8_t>(DelayPair::R + 0x18468, 3); }); // 3 人の部屋
+    native(1, 1, [](DelayPair& x) { x.m(1).set<int32_t>(DelayPair::R + 0x183C4, 1); });          // 直接つながっていない
+    native(1, 1, [](DelayPair& x) { x.tickOn[1] = false; x.c[1]->setShareTransport(nullptr); }); // 相手が mod を入れていない
+    {   // 共有を切っていても使える。選び直しは対戦カードに入るまで
+        DelayPair x(1, 2, "share = off\n");
+        x.scene(7); x.run(90);
+        CHECK(x.c[0]->netDelay().agreed() == 2 && x.c[1]->netDelay().agreed() == 2 && x.c[0]->netDelay().peerWant() == 2);
+        x.scene(0xB); x.run(10);
+        for (int p : {0, 1}) x.m(p).set<uint8_t>(DelayPair::R + 0x18468, 3);                     // カードの間に 3 人目が来ても、2 人の約束は変わらない
+        x.run(10); x.scene(0xC);
+        x.playRound(7, 60, 4);
+        CHECK(x.own(0) == 2 && x.own(1) == 2 && x.same(60));
+        // 次の試合。3 人のままなら使わない
+        x.scene(7); x.run(90); x.scene(0xB); x.run(30); x.scene(0xC); x.playRound(8, 60, 4);
+        CHECK(x.own(0) == 3 && x.own(1) == 3 && x.same(60));
+        // 2 人に戻れば、また約束する。先に戻った側の合図が早すぎても、送り直しで届く
+        for (int p : {0, 1}) x.m(p).set<uint8_t>(DelayPair::R + 0x18468, 2);
+        x.m(0).set<int32_t>(DelayPair::INFO + 0x94, 7); x.run(40);
+        x.m(1).set<int32_t>(DelayPair::INFO + 0x94, 7); x.run(90);
+        x.scene(0xB); x.run(30); x.scene(0xC); x.playRound(9, 60, 4);
+        CHECK(x.own(0) == 2 && x.own(1) == 2 && x.same(60) && !x.changedConfirmed);
+    }
+    {   // 片方だけ間に合わなかったら、まだ動き出していない側は戻し、次のラウンドからは 2 人ともゲームのまま
+        DelayPair x(5, 5);
+        x.enter();
+        x.playRound(7, 40, 2);
+        CHECK(x.own(0) == 5 && x.own(1) == 5);
+        x.tickOn[1] = false;                                                                     // 2 台目の mod が準備の間に動けなかった
+        const int s = x.now;
+        x.prepare(0, 1); x.prepare(1, 1); x.tickMod(0);
+        CHECK(x.count(0, 0) == 5 && x.count(1, 1) == 3 && s == x.now);
+        x.step(1, 1); x.tickOn[1] = true; x.t += 1.0 / 60; x.tickMod(1); x.tickMod(0); x.tickMod(0);
+        CHECK(x.count(0, 0) == 3 && x.c[0]->netDelay().failed() && x.c[1]->netDelay().failed());
+        for (int i = 0; i < 40; ++i, ++x.now, x.t += 1.0 / 60) for (int p : {0, 1}) { x.receive(p); x.step(p, 1); x.tickMod(p); }
+        CHECK(!x.changedConfirmed);
+        x.playRound(2, 40, 2);
+        CHECK(x.own(0) == 3 && x.own(1) == 3 && x.same(40) && !x.changedConfirmed);
+    }
+    {   // 0F で相手だけ間に合わなかったとき。まだ動いていなければ、フレームも動き出しの印も元に戻る
+        DelayPair x(0, 0);
+        x.enter();
+        x.playRound(7, 40, 2);
+        CHECK(x.own(0) == 0 && x.own(1) == 0 && x.stuck[0] == 0 && x.stuck[1] == 0);
+        x.tickOn[1] = false;
+        x.prepare(0, 1); x.prepare(1, 1); x.tickMod(0);
+        CHECK(x.count(0, 0) == 1 && x.frame(0) == 1 && x.m(0).get<int32_t>(DelayPair::R + 0x183CC) == 1);
+        x.step(1, 1); x.tickOn[1] = true; x.t += 1.0 / 60; x.tickMod(1); x.tickMod(0); x.tickMod(0);
+        CHECK(x.count(0, 0) == 3 && x.frame(0) == 0 && x.m(0).get<int32_t>(DelayPair::R + 0x183CC) == 0 && x.c[0]->netDelay().failed());
+        x.playRound(2, 40, 2);
+        CHECK(x.own(0) == 3 && x.own(1) == 3 && x.same(40) && !x.changedConfirmed);
+    }
+    {   // メニューの順番と設定の書き方
+        CHECK(delayCode(-1) == 0 && delayCode(0) == kDelayZero && delayFrames(kDelayZero) == 0 && delayCode(6) == 6 && delayCode(7) == 0);
+    }
+    {   // 試合の途中で合図が切れても、決めた値は最後のラウンドまで守る
+        DelayPair x(1, 1);
+        x.enter();
+        x.playRound(7, 40, 2);
+        x.c[0]->setShareTransport(nullptr);
+        x.playRound(1, 40, 2);
+        CHECK(x.own(0) == 1 && x.own(1) == 1 && x.same(40) && !x.changedConfirmed);
+    }
+}
 TEST(i18n_basics) {
     CHECK(lang() == Lang::Ja && std::string(tr("保存")) == "保存" && trf("{1}-{0}", 1, "x") == "x-1");
     CHECK(langFromCode("pt") == Lang::Pt && !langFromCode("auto") && !langFromCode("xx"));

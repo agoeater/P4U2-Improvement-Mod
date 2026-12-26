@@ -22,19 +22,25 @@ game folder. It draws extra information and menus on top of the game.
 | Hitboxes, frame meter, frame advantage, damage and combo scaling (with each character's combo rate, Shadow type and Awakening) | Training, replays, offline versus |
 | Show or hide each kind of hitbox and each side (1P, 2P), and change the outline width and fill | Training, replays, offline versus |
 | Change character, color, Persona, glasses, stage and music without leaving the mode | Training |
-| Start training straight from the main menu, with the characters, stage, music and side (1P or 2P) you pick | Main menu, offline |
-| Dummy actions on wake-up, after blocking and after being hit, plus Burst during hitstun | Training |
+| Start training straight from the title screen or main menu, with the characters, stage, music and side (1P or 2P) you pick | Title screen, main menu, training character select |
+| Dummy actions on wake-up, after blocking and after being hit, including sweeps, throws, Furious Action and Bursts | Training |
 | Pause and frame step, save states (4), saving and editing dummy recordings | Training (pause and frame step also in replays) |
 | Rewind a replay and take control from any point | Offline replays |
 | Skip the versus screen with a button | Offline |
 | Skip the versus screen automatically, when both players have the mod and turned this on | Two-player Player Match rooms (off by default) |
+| Input delay from 0 to 6 frames instead of the game's fixed 3, when both players have the mod and picked a value | Two-player Player Match rooms (game default at first) |
+| "Rematch?" on the results screen: if both say yes, the mod goes through the room and character select for you | Two-player Player Match rooms (off by default) |
+| A short notice when someone joins the room during your match, with their name and ping | Player Match |
 | Jukebox: change the music, or add your own files | Offline modes and menus; "Match music" for online matches |
 | Custom palettes: edit colors in-game, export and load `.p4pl` files | Offline modes and online matches |
 | History of your online grade, network color and PSR, plus ping and rollback | Online and menus |
 
-Hitboxes, frame data and everything that affects a match are **turned off online**. Online, the mod only changes the
-colors you see and the music you hear, plus the length of the versus screen if both players turned that on. With an opponent who has the same mod, it also exchanges colors and the chosen
-in-game song. You can turn that off (`TAB` > "Sharing").
+Hitboxes, frame data and the training tools are **turned off online**. Online, the mod changes the colors you see and the
+music you hear. Three more things work only in Player Match rooms with just two people, and only if both players turned
+them on: the versus screen skip, the input delay and rematches. None of them work in ranked matches.
+
+With an opponent who has the same mod, it also exchanges colors and the chosen in-game song. You can turn that off
+(`TAB` > "Sharing").
 
 The menus are available in English, Japanese, Simplified Chinese, Korean, Portuguese and Spanish.
 
@@ -47,7 +53,7 @@ The menus are available in English, Japanese, Simplified Chinese, Korean, Portug
 
 **Updates:** from v18 on, the mod looks up the newest version on GitHub when the game starts, and asks in the main menu
 whether to update. It downloads and replaces the file only if you choose "Update". You can turn the check off with
-`TAB` > "Update" > "Check at startup". If you have v17 or older, install v18 by hand once.
+`TAB` > "Update" > "Check at startup". If you have v17 or older, install the newest version by hand once.
 
 To remove it, run `uninstall.bat` or delete `d3d9.dll`. No original game file is changed.
 
@@ -87,12 +93,14 @@ To make the release zips, run `powershell -ExecutionPolicy Bypass -File tools\pa
 The core logic is covered by automated tests that run against fake game memory (`tests/test_core.cpp`). That does not
 prove that everything works in the real game. These parts still need testing there:
 
-- Loading and exporting palettes, and showing them in online matches
-- Exchanging colors and songs between two players
+- Exchanging songs between two players
 - Restarting the game from the menu
-- Starting training from the main menu as 2P (starting as 1P has been tested)
-- Skipping the versus screen in a match between two players with the mod
+- Starting training from the title screen or main menu as 2P (starting as 1P has been tested)
+- Input delay on slow connections, and settings other than 0 and 1 frame
 - Drawing on 16:10 monitors: tested only with generated pictures (21:9 has been confirmed)
+
+Sharing colors, the versus screen skip, rematches and an input delay of 0 and 1 frame have worked in real matches, but only
+in a few so far.
 
 The addresses are for Steam build ID 9549348. On any other version the mod shows a message and turns itself off.
 

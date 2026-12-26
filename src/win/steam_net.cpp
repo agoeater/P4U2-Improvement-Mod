@@ -38,6 +38,8 @@ using ReleaseFn = void (*)(Message*);
 SendFn gSend;
 ReceiveFn gReceive;
 ReleaseFn gRelease;
+using NameFn = const char* (*)(void*, uint64_t);
+NameFn gName;
 }  // namespace
 
 bool SteamNet::ready() {
@@ -78,6 +80,18 @@ bool SteamNet::receive(uint64_t* from, std::string* bytes) {
     if (m->data && m->size > 0 && m->size <= kMaxMessage) bytes->assign(static_cast<const char*>(m->data), static_cast<size_t>(m->size));
     gRelease(m);
     return true;
+}
+
+std::string SteamNet::nameOf(uint64_t id) {
+    if (!friendsTried_) {
+        friendsTried_ = true;
+        const HMODULE m = GetModuleHandleW(L"steam_api64.dll");
+        const auto friends = m ? reinterpret_cast<void* (*)()>(GetProcAddress(m, "SteamAPI_SteamFriends_v017")) : nullptr;
+        gName = m ? reinterpret_cast<NameFn>(GetProcAddress(m, "SteamAPI_ISteamFriends_GetFriendPersonaName")) : nullptr;
+        friends_ = friends && gName ? friends() : nullptr;
+    }
+    const char* s = friends_ ? gName(friends_, id) : nullptr;
+    return !s || std::strcmp(s, "[unknown]") == 0 ? "" : s;
 }
 
 }  // namespace p4im::win

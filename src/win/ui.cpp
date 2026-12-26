@@ -386,6 +386,86 @@ DWORD darker(DWORD c) {
 }
 }  // namespace
 
+void drawPauseBar(Overlay& o, const std::vector<UiHint>& keys, int w, int h, float s, const UiTheme& th) {
+    const std::string title = tr("一時停止中");
+    const float pad = 16 * s, gap = 14 * s, H = std::round(40 * s), titleW = o.measure(title, 18 * s, true);
+    float W = pad * 2 + titleW;
+    for (auto& k : keys) W += gap + hint(o, k, 0, 0, s, th, false);
+    const float x = std::round((w - W) / 2), y = std::round(h - 82 * s - H), mid = y + H / 2;  // フレームメーターの上
+    o.round(x, y, x + W, y + H, 8 * s, kBgPanel);
+    o.roundFrame(x, y, x + W, y + H, 8 * s, th.accent);
+    o.text(title, x + pad, mid, 18 * s, true, th.accent);
+    float cx = x + pad + titleW + gap;
+    for (auto& k : keys) cx += hint(o, k, cx, mid, s, th, true) + gap;
+}
+
+void drawNotice(Overlay& o, const std::string& text, int below, int w, float s, const UiTheme& th) {
+    if (text.empty()) return;
+    const float pad = 14 * s, H = std::round(32 * s), px = 16 * s;
+    const float W = pad * 2 + o.measure(text, px, true), x = std::round((static_cast<float>(w) - W) / 2);
+    const float y = std::round(4 * s) + static_cast<float>(below) * (H + std::round(4 * s));
+    o.setAlpha(1);
+    o.round(x, y, x + W, y + H, 6 * s, kBg);
+    o.roundFrame(x, y, x + W, y + H, 6 * s, th.accent);
+    o.text(text, x + pad, y + H / 2, px, true, kText);
+}
+
+void drawRematchCover(Overlay& o, const std::string& text, int stage, float shown, double now, int w, int h, float s, const UiTheme& th) {
+    const float W = static_cast<float>(w), H = static_cast<float>(h), cx = W / 2, cy = H / 2;
+    o.setAlpha(shown);
+    o.gradientV(0, 0, W, H, 0xFF0B0D13, 0xFF1A1F2B);
+    o.gradientH(0, cy - 74 * s, cx, cy + 74 * s, 0x00000000, 0xA0000000);
+    o.gradientH(cx, cy - 74 * s, W, cy + 74 * s, 0xA0000000, 0x00000000);
+    const std::string title = tr("再戦");
+    const float px = 52 * s, sub = 20 * s;
+    o.text(title, cx - o.measure(title, px, true) / 2, cy - 30 * s, px, true, th.accent);
+    o.text(text, cx - o.measure(text, sub, false) / 2, cy + 22 * s, sub, false, kText);
+    // 4 段階の進み具合。今のところは、ゆっくり明るさが変わる
+    const float bw = 44 * s, bh = 5 * s, gap = 8 * s, x0 = std::round(cx - (4 * bw + 3 * gap) / 2), y = std::round(cy + 50 * s);
+    for (int i = 0; i < 4; ++i) {
+        const float x = x0 + static_cast<float>(i) * (bw + gap);
+        o.setAlpha(shown);
+        o.round(x, y, x + bw, y + bh, bh / 2, kFieldOff);
+        if (i > stage) continue;
+        o.setAlpha(i < stage ? shown : shown * (0.65f + 0.35f * static_cast<float>(std::sin(now * 5))));
+        o.round(x, y, x + bw, y + bh, bh / 2, th.accent);
+    }
+    o.setAlpha(1);
+}
+
+void drawJoins(Overlay& o, const std::vector<JoinLine>& lines, double now, int w, float s, const UiTheme& th) {
+    const float pad = 14 * s, gap = 14 * s, H = std::round(32 * s), px = 17 * s, sub = 14 * s;
+    const float barW = 4 * s, barGap = 2 * s, bars = 4 * barW + 3 * barGap;
+    float y = std::round(4 * s);
+    for (const auto& l : lines) {
+        o.setAlpha(std::clamp(static_cast<float>(now - l.since) * 6, 0.f, 1.f));
+        const std::string who = l.name.empty() ? std::string(tr("誰かが入室しました")) : trf("{0} さんが入室しました", l.name);
+        const std::string label = l.ping < 0 && l.left ? tr("すぐに退室しました") : l.toMe ? tr("自分との回線") : tr("部屋主との回線");
+        const std::string value = l.ping >= 0 ? std::to_string(l.ping) + " ms" : l.left ? "" : tr("測定中…");
+        const float whoW = o.measure(who, px, true), labelW = o.measure(label, sub, false), valueW = value.empty() ? 0 : 8 * s + o.measure(value, px, true);
+        const float W = pad * 2 + whoW + gap + labelW + valueW + (l.ping >= 0 ? 8 * s + bars : 0);
+        const float x = std::round((static_cast<float>(w) - W) / 2), mid = y + H / 2;
+        o.round(x, y, x + W, y + H, 6 * s, kBg);
+        o.roundFrame(x, y, x + W, y + H, 6 * s, th.accent);
+        float cx = x + pad;
+        o.text(who, cx, mid, px, true, kText);
+        cx += whoW + gap;
+        o.text(label, cx, mid, sub, false, kDim);
+        cx += labelW;
+        const int n = pingBars(l.ping);
+        const DWORD tone = l.ping < 0 ? kDim : n >= 3 ? kGood : n == 2 ? th.accent : kWarn;
+        if (!value.empty()) o.text(value, cx + 8 * s, mid, px, true, tone);
+        cx += valueW + 8 * s;
+        if (l.ping >= 0)
+            for (int i = 0; i < 4; ++i) {
+                const float bx = std::round(cx + static_cast<float>(i) * (barW + barGap)), base = std::round(mid + 7 * s);
+                o.fill(bx, base - std::round((5 + 3 * static_cast<float>(i)) * s), bx + std::max(1.f, std::round(barW)), base, i < n ? tone : kOff);
+            }
+        y += H + std::round(4 * s);
+    }
+    o.setAlpha(1);
+}
+
 void drawFrameMeter(Overlay& o, const FrameMeter& fm, int w, int h, float s) {
     if (std::max(fm.row(0).size(), fm.row(1).size()) == 0) return;
     const float cell = std::max(2.f, std::floor(std::min(8.f * s, (w * 0.8f) / 120.f)));

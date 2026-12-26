@@ -137,7 +137,9 @@ start_from = 0, 1, 3
 state_name = 0x20E0
 wakeup_states = CmnActDown, CmnActUkemi
 burst_gauge = $main+0xE9A410
-burst_lock = 0x290->0x608:i32>2, 0x280->0x2B0D0:i32!=0, 0x280->0x2B0D8:u32&0x12, 0x3A8:u32&0x2000, 0x960:i32!=0, 0x3AC:u32&0x40, 0x2B018:u32&0x8, 0x48DC:i32!=0, 0x22FC:u32&0x400000
+burst_lock_hit = 0x290->0x608:i32>2, 0x960:i32!=0
+burst_reversal = 0x3A8:u32&0x4, 0x3AC:u32&0x10, 0x22FC:u32&0x44000, 0x2300:u32&0x80000, 0x231C:i32>0
+burst_lock = 0x280->0x2B0D0:i32!=0, 0x280->0x2B0D8:u32&0x12, 0x3A8:u32&0x2000, 0x3AC:u32&0x40, 0x2B018:u32&0x8, 0x48DC:i32!=0, 0x22FC:u32&0x400000
 record_data = $main+0x9E8BF0
 record_stride = 0x12D4
 record_frames = 2400
@@ -159,7 +161,10 @@ vs_ctr = $main+0x1490960
 tasks = $main+0xD0EF58
 load_task_vtable = 0x599250
 select = $main+0xEC1BC0
+confirm = $main+0x922F3C
+popup = $main+0x8108E0
 quick_scenes = 25
+quick_title = 8, 4
 )INI";
 
 // 使う人が変える設定。初めて起動したとき、この順に説明つきで p4u2im.ini に書き出す
@@ -203,7 +208,7 @@ const std::vector<Section>& sections() {
             {"vs_skip", "true", N_("対戦カードを、どれかのボタンで飛ばせるようにする（オフラインだけ）")},
             {"vs_skip_auto", "false", N_("true にすると、ボタンを押さなくても飛ばします")},
             {"char_change", "true", N_("トレーニング中のキャラ・ステージ・曲の変更")},
-            {"quick_training", "true", N_("メインメニューで HOME を押すと、キャラを選んで直接トレーニングを始められるようにする")},
+            {"quick_training", "true", N_("タイトル画面かメインメニューで HOME を押すと、キャラを選んで直接トレーニングを始められるようにする")},
         }},
         {"hitbox", "", {
             {"show_hurt", "true", N_("喰らい判定を出すか")},
@@ -240,6 +245,9 @@ const std::vector<Section>& sections() {
         {"online", "", {
             {"share", "all", N_("同じ mod を入れている対戦相手と送り合うもの: all（カラーと曲）/ color（カラーだけ）/ off（しない）")},
             {"card_skip", "false", N_("2 人部屋のプレイヤーマッチで、対戦カードを自動で飛ばすか（相手も同じ mod でオンにしているときだけ）")},
+            {"input_delay", "-1", N_("2 人部屋のプレイヤーマッチの入力遅延（-1 = ゲームのまま、0〜6 フレーム）。相手も同じ mod で選んでいるときだけ使い、大きいほうの値を 2 人とも使います")},
+            {"rematch", "false", N_("2 人部屋のプレイヤーマッチで、試合のあとに再戦を選べるようにするか（相手も同じ mod でオンにしているときだけ）。2 人とも選ぶと、準備完了とキャラ選択を自動で進めます")},
+            {"join_notice", "true", N_("プレイヤーマッチの対戦中に、誰かが部屋へ入ってきたら、名前と部屋主との ping を画面の上に数秒出すか（読むだけで、保存も送信もしません）")},
             {"graph", "true", N_("オンラインの対戦中、右下に ping とロールバックのグラフを出すか")},
             {"log", "true", N_("オンラインの試合の結果を p4u2im_rank.csv に残す（段位とカラーのグラフに使います）")},
         }},

@@ -37,6 +37,8 @@ struct SceneConfig {
     AddrExpr info;    // 試合の情報の先頭（+0x90 がモード）
     AddrExpr net;     // 通信の情報の先頭（+0x2D4 が 0 以外なら通信中）
     AddrExpr vsCtr;   // 対戦カード画面の管理データ
+    AddrExpr confirm;  // 決定ボタンの設定（1 = D、ほか = B）
+    AddrExpr popup;    // ゲームの確認の小窓
     AddrExpr select;  // キャラ選択画面の一覧（選べる色の数・ステージ・曲）。省略可
     AddrExpr tasks;   // タスク一覧の親へのポインタがある場所
     int64_t loadTaskVtable = 0;     // バトル読み込みタスクの見分け（$main からのずれ）
@@ -48,6 +50,7 @@ struct SceneConfig {
     int colorMax = 28;              // 一覧から読めないときに使う色の数
     bool quick = false;             // メインメニューから直接トレーニングに入れるようにする
     std::vector<int64_t> quickScenes;  // 入ってよい場面（メインメニュー）
+    std::vector<int64_t> quickTitle;   // タイトル画面のモードと場面（2 つ。無ければタイトル画面では始められない）
     std::optional<QuickPick> last;  // 前回の内容（mod が書く）
     std::vector<int> stagesOwned, bgmOwned;  // 選べるもの（キャラ選択で見えた一覧。mod が書く）
     int colorsOwned = 0;
@@ -77,6 +80,8 @@ public:
     // オンラインの対戦カード（tick のあとに呼ぶ）。ボタンや vs_skip の設定では飛ばない。
     // 相手との約束ができているか（2 人とも飛ばす設定で、2 人とも読み込みが終わった）は Controller が確かめてから endOnlineCard を呼ぶ
     bool onlineCardReady(const IMemory& m) const;            // カードが動いていて、通信も正常で、読み込みも終わった
+    bool onlineMode(const IMemory& m) const;                 // オンラインの対戦のモード
+    int sceneNow(const IMemory& m) const;                    // 今の場面の番号（-1 = 読めない）
     bool onlineCardOver(const IMemory& m) const;             // カードでも試合でもない場面にいる（または読めない）
     bool endOnlineCard(const IMemory& m, IMemoryWriter& w);
     int onlineSkipped() const { return onlineSkipped_; }
@@ -99,9 +104,13 @@ public:
     std::vector<int> ownedBgm(const IMemory& m) const;  // 選べる曲。キャラ選択を一度も開いていなければ空
     bool setBgm(const IMemory& m, IMemoryWriter& w, int id) const;  // 次に読み直したときの曲
     int bgm() const { return bgm_; }
-    // メインメニューから直接トレーニングに入れるか（通信していない・場面の切り替え中でない）
+    // 取り込んだ曲（番号と名前）も「曲」で選べるようにする。openMenu の前に呼ぶ。now = トレーニングで鳴らすことにしている曲（-1 = ゲームの曲）。
+    // 選んでも、ゲームには前からのゲームの曲を書く（鳴らすのは Controller）
+    void setFiles(std::vector<std::pair<int, std::string>> files, int now);
+    // メインメニューかタイトル画面から直接トレーニングに入れるか（通信していない・場面の切り替え中でない）
     bool quickReady(const IMemory& m, const Permissions& perm) const;
     bool atMainMenu(const IMemory& m, const Permissions& perm) const;  // オフラインのメインメニューで、場面の切り替え中でもない
+    bool inBattle(const IMemory& m) const;  // 試合の場面にいる（読み直しができる）
     bool quick() const { return quick_; }
     int side() const { return ownSide_; }
     void setBgmOwned(const std::vector<int>& v) { c_.bgmOwned = v; }
@@ -112,6 +121,10 @@ public:
     const std::string& message() const { return msg_; }
 
 private:
+    bool settled(const IMemory& m) const;             // 通信していなくて、場面の切り替え中でもない
+    bool atTitle(const IMemory& m, const Permissions& perm) const;  // タイトル画面でボタンを待っている
+    // トレーニングのキャラ選択の画面。ここで読み直すと、だれも選んでいない記録のまま始まってしまう（START のメニューが開かず、ステージが 0 番になる）
+    bool atCharSelect(const IMemory& m, const Permissions& perm) const;
     std::optional<int32_t> readInfo(const IMemory& m, uint64_t off) const;
     bool offline(const IMemory& m) const;             // 通信中でないと読めたときだけ true
     // 試合に進んでよいところまで読み込めたか。
@@ -135,12 +148,17 @@ private:
     int row_ = 0, side_ = 0;  // side_ = 絵に出す側
     CharPick pick_[2];
     int stage_ = 0, bgm_ = 0, colors_ = 28;
+    int gameBgm_ = 0;         // 取り込んだ曲を選んでいるときに、ゲームに書いておく曲
+    std::vector<std::pair<int, std::string>> files_;
+    int fileNow_ = -1;
+    bool stageKnown(int id) const;  // 名前のあるステージか（0 番などの作業用は選ばせない）
+    std::vector<int> knownStages(std::vector<int> v) const;
+    void addFiles();          // 「曲」の一覧の後ろに、取り込んだ曲を並べ直す
     std::vector<int> stages_, bgms_;  // 選べる番号（ゲームの一覧。持っていない DLC は入らない）
     std::vector<int> readList(const IMemory& m, uint64_t count, uint64_t items, int maxCount, int current) const;
     std::optional<int32_t> lastCount_;
     int idle_ = 1000;        // 対戦カードの処理が止まってから何回目か
     bool latched_ = false;   // この対戦カードの間にボタンが押された
-    bool force_ = false;     // キャラ変更のあとは自動で飛ばす
     uint32_t padHeld_[4] = {~0u, ~0u, ~0u, ~0u};  // 前回押されていたボタン。最初は「全部押されている」として誤反応を防ぐ
     int fixTicks_ = 0;       // 1P のタイプの直しを続ける残り回数
     int skipped_ = 0, onlineSkipped_ = 0;

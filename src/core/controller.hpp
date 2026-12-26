@@ -20,8 +20,11 @@
 #include "game_layout.hpp"
 #include "hitbox.hpp"
 #include "input_log.hpp"
+#include "join_notice.hpp"
+#include "rematch.hpp"
 #include "mode_gate.hpp"
 #include "music_files.hpp"
+#include "net_delay.hpp"
 #include "net_meter.hpp"
 #include "online.hpp"
 #include "palette_file.hpp"
@@ -34,6 +37,7 @@
 namespace p4im {
 
 // ツール（一時停止・セーブステート・録画の管理など）
+constexpr int kReloadFrames = 180;  // キャラやステージを変えてから、読み直しが始まるのを待つフレーム数
 constexpr int kPadActions = 4;  // 状態を保存・状態を読み込む・一時停止・コマ送り
 struct ToolsConfig {
     bool enabled = true;      // ゲームの版が想定と違うときは mod が false にする
@@ -43,6 +47,7 @@ struct ToolsConfig {
     AddrExpr ownerSide;       // トレーニングで自分が動かす側（0 = 1P、1 = 2P）
     bool bgmLive = false;     // 読み直さずに曲を変える機能を使う
     std::vector<int> bgmOwned;  // 持っている曲（キャラ選択で見えた一覧。mod が書く）
+    std::string trainBgm;       // トレーニングで鳴らす、取り込んだ曲の名前（空 = ゲームの曲。mod が書く）
     AddrExpr hudFlag;         // 体力ゲージなどを出さない印（i32 の 1 のビット）
     uint32_t pads[kPadActions] = {};  // アケコン・パッドの割り当て（ゲームの入力のビットの組み合わせ。0 = なし）
     static ToolsConfig fromIni(const Ini& ini, std::vector<std::string>* warnings);
@@ -139,7 +144,7 @@ public:
 
     // ---- ツール（controller_tools.cpp）
     bool toolsOpen() const { return toolsOpen_; }
-    bool anyMenuOpen() const { return updateOpen_ || toolsOpen_ || menu_.open() || scene_.menuOpen(); }
+    bool anyMenuOpen() const { return rematch_.open() || updateOpen_ || toolsOpen_ || menu_.open() || scene_.menuOpen(); }
     void onToolKey(MenuKey k, const IMemory& mem, IMemoryWriter* writer);
     UiWindow toolsWindow() const;
     // 毎フレーム、ゲームの入力のビットを渡す（割り当てた組み合わせを見張る。メニュー中は入力の読み取りに使う）
@@ -150,6 +155,7 @@ public:
     bool capturing() const { return menu_.editing() || editor_.capturing() || padAssign_ >= 0; }
     void setRecordDir(std::filesystem::path dir) { library_.setDir(std::move(dir)); }
     bool paused() const { return paused_; }
+    bool pauseUsable() const { return s_.tools.pauseFlag.valid && timeAllowed(); }
     void releasePause(const IMemory& mem, IMemoryWriter* writer);  // 設定の読み直しなどの前に、止めた時間を必ず戻す
     void setStatesUsable(bool ok) { statesUsable_ = ok; }
     void holdStep(bool down) { stepHeld_ = down ? stepHeld_ + 1 : 0; }  // コマ送りのキーを押し続けているか（毎フレーム）
@@ -180,6 +186,16 @@ public:
     // 同じ mod の相手との共有（controller_share.cpp）
     void setShareTransport(ShareTransport* t) { shareNet_ = t; }
     const Share& share() const { return share_; }
+    const NetDelay& netDelay() const { return delay_; }
+    // 対戦中の入室のお知らせ。名前は Windows 側が Steam から取り出す
+    void setNameOf(JoinNotice::NameOf f) { joins_.setNameOf(std::move(f)); }
+    const JoinNotice& joins() const { return joins_; }
+    // プレイヤーマッチの再戦（rematch.hpp）
+    const Rematch& rematch() const { return rematch_; }
+    void onRematchKey(MenuKey k, double now) { rematch_.onKey(k, now); }
+    std::string peerColorText() const;
+    std::string shareNote() const;     // 共有の今の様子（ログ用。色や曲が届かないときの手がかり）。つながっていなければ空
+    bool takeRoomReady() { return rematch_.takeReady(); }
     bool bgmAllowed() const { return perm_.sound || (perm_.cosmeticOnline && online_.battle()); }
     // 取り込んだ曲
     MusicFiles& music() { return music_; }
@@ -268,7 +284,7 @@ private:
         None, Pause, Step, StateSlot, StateSave, StateLoad, RecSlot, RecSave, RecFile, RecLoad, RecMirror, RecEdit,
         ShowHit, HitAll, HitHurt, HitHit, HitPush, HitThrow, HitOrigin, HitSide1, HitSide2, HitLine, HitFill, ShowMeter, ShowDamage, ShowInput,
         ReplaySeek, ReplaySide, ReplayTake, ReplayRetry, Bgm, Hud, ColorPage, Vsync,
-        ColorTarget, ColorChara, ColorNo, ColorBody, ColorFile, ColorPartRow, ColorOne, ColorHue, ColorSat, ColorVal, ColorPartReset, ColorReset, ColorSave, ColorUse, ColorOnline, ShareMode, CardSkip, OnlineBgm, MusicAdd, PadSwap, PadPage, Language, Update, Restart, Pad0, Pad1, Pad2, Pad3, PadBack,
+        ColorTarget, ColorChara, ColorNo, ColorBody, ColorFile, ColorPartRow, ColorOne, ColorHue, ColorSat, ColorVal, ColorPartReset, ColorReset, ColorSave, ColorUse, ColorOnline, ShareMode, CardSkip, InputDelay, Rematch, JoinNotice, OnlineBgm, MusicAdd, PadSwap, PadPage, Language, Update, Restart, Pad0, Pad1, Pad2, Pad3, PadBack,
     };
     struct ToolRow { Tool id; UiRow row; };
     std::vector<ToolRow> toolRows() const;
@@ -336,21 +352,27 @@ private:
     ColorBook book_;
     ShareTransport* shareNet_ = nullptr;
     Share share_;
+    NetDelay delay_;
+    JoinNotice joins_;
+    p4im::Rematch rematch_;
     bool shareOk_ = false, cardReady_ = false;  // cardReady_ = この試合の対戦カードで、読み込みが終わった
     int shareTick_ = 0, fightFrames_ = 0, bgmWant_ = -1, bgmPlayed_ = -1;
     double bgmSince_ = 0;
     std::optional<int64_t> fightCounter_;
     MusicFiles music_;
     bool musicPick_ = false;
-    void playBgmPick(const IMemory& mem);
+    void playBgmPick();
     int bgmTries_ = 0;
-    int keepBgm_ = -1, keepBase_ = -1, keepFrames_ = 0, keepGone_ = 0;  // トレーニングで鳴らしている取り込んだ曲（読み直しのあとに鳴らし直す）
-    bool keepDue_ = false;
+    int keepBgm_ = -1, keepFrames_ = 0, keepGone_ = 0;  // トレーニングで鳴らしている取り込んだ曲（読み直しのあとに鳴らし直す）
+    bool keepDue_ = false, keepTried_ = false;  // keepTried_ = 今のトレーニングで、覚えた曲をもう読んだ（だめでも繰り返さない）
+    int trainSong() { return s_.tools.trainBgm.empty() ? -1 : music_.find(s_.tools.trainBgm); }
+    void setTrainSong(int id);              // 覚える（-1 = ゲームの曲）
     std::string songTitle(int id) const { return isMusicFile(id) ? music_.title(id) : scene_.bgmTitle(id); }
     std::vector<int> onlineSongs() const;   // 対戦中の曲に選べるもの
     int onlineSong() const;                 // 選んでいる曲（-1 = ゲームのまま）
-    void tickKeepBgm(const IMemory& mem);
+    void tickKeepBgm();
     std::optional<ShareLook> myLook_;
+    int peerShown_ = 0, peerBlocked_ = 0;   // 相手から届いた色の表のうち、画面に付いた数と、同期の範囲の中などで書かなかった数
     void tickShare(const IMemory& mem, double now, IMemoryWriter* writer);
     void tickOnlineBgm(double now);
     ShareLook lookOf(const IMemory& mem, int side) const;

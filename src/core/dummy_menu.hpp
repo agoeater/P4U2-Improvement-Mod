@@ -37,9 +37,10 @@ public:
 
 private:
     static constexpr int kFields = 6;  // 場面ごとの行の数
-    static constexpr int kBurstRow = 1 + 3 * kFields;
-    int rowCount() const { return kBurstRow + 1; }
+    int rowCount() const { return 1 + 3 * kFields; }
     bool adjust(int dir, DummyConfig& cfg, bool& dummyOn);
+    // 選んでいる行を元に戻す。行動は「なし」、割合や確率などは初期値、一番上の行なら全部の行動を「なし」に
+    bool resetRow(DummyConfig& cfg);
     bool commit(DummyConfig& cfg);
     void addButton(char ch);
     bool open_ = false, editing_ = false;
@@ -57,6 +58,6 @@ struct TriggerView {
     void apply(DummyTrigger& t) const;
 };
 
-std::string menuActionLabel(const std::string& v);  // "S1" → "メモリー1"、"" → "なし"
+std::string menuActionLabel(const std::string& v, bool shadow = false);  // "S1" → "メモリー1"、"" → "なし"
 
 }  // namespace p4im

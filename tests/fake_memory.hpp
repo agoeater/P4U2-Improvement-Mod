@@ -29,6 +29,7 @@ struct FakeMemory : p4im::IMemory, p4im::IMemoryWriter {
     }
     int pointerSize() const override { return psize; }
     bool write(uint64_t addr, const void* data, size_t n) override {
+        if (n == 0 || n > 64) return false;  // 本物（ProcessWriter::write）と同じ制限
         ++writes;
         put(addr, data, n);
         return true;
