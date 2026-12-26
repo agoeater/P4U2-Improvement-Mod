@@ -38,6 +38,8 @@ add_library(p4im_core STATIC
   src/core/controller_replay.cpp
   src/core/controller_color.cpp
   src/core/controller_share.cpp
+  src/core/controller_update.cpp
+  src/core/update.cpp
   src/core/color_edit.cpp
   src/core/state_save.cpp
   src/core/dummy_action.cpp
@@ -67,10 +69,12 @@ if(WIN32)
     src/win/input.cpp
     src/win/pad.cpp
     src/win/restart.cpp
+    src/win/updater.cpp
     src/win/game_files.cpp
     src/win/jukebox.cpp
     src/win/steam_net.cpp
     src/win/music_decode.cpp
+    src/win/music_picker.cpp
     src/win/preview_build.cpp
     src/win/mod.cpp
     src/win/version.rc
@@ -83,8 +87,11 @@ if(WIN32)
   add_executable(ui_preview EXCLUDE_FROM_ALL tools/ui_preview.cpp src/win/overlay.cpp src/win/ui.cpp src/win/log.cpp)
   target_link_libraries(ui_preview PRIVATE p4im_core gdi32 user32 d3d9)
   # 曲の取り込み（読み取りと組み立て）を、ゲームを起動せずに確かめる道具（ふだんは作らない）
-  add_executable(music_probe EXCLUDE_FROM_ALL tools/music_probe.cpp src/win/music_decode.cpp)
-  target_link_libraries(music_probe PRIVATE p4im_core ole32 mfuuid mf mfplat mfreadwrite)
+  add_executable(music_probe EXCLUDE_FROM_ALL tools/music_probe.cpp src/win/music_decode.cpp src/win/music_picker.cpp)
+  target_link_libraries(music_probe PRIVATE p4im_core ole32 shell32 user32 mfuuid mf mfplat mfreadwrite)
+  # 新しい版の確認と入れ替えを、手元の偽の公開ページで確かめる道具（ふだんは作らない）
+  add_executable(update_probe EXCLUDE_FROM_ALL tools/update_probe.cpp src/win/updater.cpp)
+  target_link_libraries(update_probe PRIVATE p4im_core ole32 shell32 user32)
   # 隣に mod の d3d9.dll があると、そちらを読んでしまうので別のフォルダに出す
   set_target_properties(ui_preview PROPERTIES RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/preview")
 endif()

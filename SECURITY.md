@@ -9,13 +9,14 @@ an issue.
 ## Short version
 
 - It runs inside the game's own process, as a `d3d9.dll` that the game loads. It doesn't open or change other processes.
-- The only network traffic it creates is small messages to your current opponent, through Steam. It has no code for
-  web requests, sockets, updates, telemetry or downloads.
-- It writes files only in the game folder, and all of them start with `p4u2im`.
+- It creates two kinds of network traffic: small messages to your current opponent, through Steam, and a check for new
+  versions on GitHub over HTTPS. It has no telemetry.
+- It downloads one thing only: its own new `d3d9.dll` from this repository's Releases, after you choose "Update".
+- It writes files only in the game folder. All of them start with `p4u2im`, except `d3d9.dll` itself when you update.
 - The DLL doesn't touch the registry.
 - It uses no third-party libraries.
 
-## Network
+## Network: messages to your opponent
 
 Code: [src/win/steam_net.cpp](src/win/steam_net.cpp) (sending and receiving), [src/core/share.cpp](src/core/share.cpp)
 (format and checks), [src/core/controller_share.cpp](src/core/controller_share.cpp) (when it runs).
@@ -25,9 +26,11 @@ Code: [src/win/steam_net.cpp](src/win/steam_net.cpp) (sending and receiving), [s
   else is sent.
 - If they do, both sides exchange the character and color number, any changed color tables, and the number of the
   chosen in-game song. Your own music files and their names are never sent.
+- If you turned on skipping the versus screen (`card_skip` under `[online]`, off by default), it also sends one small
+  number: whether you want to skip, and whether your game has finished loading.
 - The opponent's Steam ID is read from the game and used only as the address. It is not shown, logged or saved.
 - It is **on by default**. To turn it off, use `TAB` > "Sharing", or set `share = off` under `[online]` in `p4u2im.ini`.
-  With sharing off, nothing is sent or read.
+  With sharing off and the versus screen skip off, nothing is sent or read.
 
 How received messages are handled:
 
@@ -35,8 +38,24 @@ How received messages are handled:
 - Messages over 2,048 bytes, with the wrong header or version, or with a length that doesn't match are ignored.
   At most 2,000 messages are handled per match.
 - Character, color and table numbers are range-checked before use.
-- The content is only ever used as colors or as a song number. It is never used as code, text or a file path, and it is
+- The content is only ever used as colors, as a song number or as the versus screen signal. It is never used as code, text or a file path, and it is
   not written to disk. A song you don't own is not played.
+
+## Network: checking for updates
+
+Code: [src/win/updater.cpp](src/win/updater.cpp) (requests and replacing the file), [src/core/update.cpp](src/core/update.cpp)
+(reading the answer and checking the file), [src/core/controller_update.cpp](src/core/controller_update.cpp) (the question).
+
+- A few seconds after the game starts, it reads this repository's public release list from `api.github.com`, once. It is
+  an ordinary HTTPS request with the User-Agent `P4U2-Improvement-Mod`. No setting, ID or record is sent, but GitHub can
+  see your IP address, as with any website.
+- **On by default.** To turn it off, use `TAB` > "Update" > "Check at startup", or set `check = false` under `[update]`.
+- The question appears only in the offline main menu. Nothing is downloaded or changed until you choose "Update".
+- It then downloads `d3d9.dll` from this repository's Releases only, and replaces the current file only if its size and
+  SHA-256 match what GitHub lists, and it is a 64-bit DLL of this mod with the expected version. The previous file is
+  kept as `p4u2im_old.dll`. If a step fails, the current version stays.
+- These checks catch a damaged or swapped download. They don't protect you if this GitHub account itself is taken over,
+  because the DLL is not signed.
 
 ## Files
 
@@ -52,10 +71,11 @@ Written, all in the game folder:
 | `p4u2im_rec\` | Dummy recordings you save |
 | `p4u2im_replay\` | Copies of the replays the game saved |
 | `p4u2im_preview.dat` | Menu pictures made from your own game files |
-| `p4u2im_music\` | Empty folder for your music, made when you choose "Add music" |
+| `p4u2im_music\` | Copies of the songs you pick with "Add music" |
+| `d3d9.dll`, `p4u2im_old.dll`, `p4u2im_update.tmp` | Only when you choose "Update": the new version, the previous one, and a temporary file |
 
-Read from elsewhere: `%APPDATA%\P4U2\Save` (the game's replays, only to copy them). Turn this off with `archive = false`
-under `[replay]`.
+Read from elsewhere: `%APPDATA%\P4U2\Save` (the game's replays, only to copy them; turn this off with `archive = false`
+under `[replay]`), and the songs you pick with "Add music".
 
 Code: `src/win/mod.cpp`, `src/win/log.cpp`, `src/win/preview_build.cpp`, `src/core/palette_file.cpp`,
 `src/core/recording.cpp`.
@@ -89,11 +109,11 @@ window is in front. Keys are not logged. Code: `src/win/input.cpp`.
 
 ## Other programs and DLLs
 
-- Loads the real `d3d9.dll`, plus `mfplat.dll` and `mfreadwrite.dll` for music, from the Windows system folder.
+- Loads the real `d3d9.dll`, plus `mfplat.dll` and `mfreadwrite.dll` for music and `winhttp.dll` for the update check, from the Windows system folder.
 - If `d3d9_chain.dll` exists in the game folder, it loads that instead of the Windows `d3d9.dll`. This is for DXVK or
   ReShade.
-- "Restart game" runs `P4U2_Reboot.bat`, which comes with the game. "Add music" opens the music folder in Explorer.
-  It starts no other programs.
+- "Restart game" runs `P4U2_Reboot.bat`, which comes with the game. "Add music" shows the normal Windows
+  "open file" window. The release page button in "Update" opens this repository in your browser. It starts no other programs.
 
 ## Installer
 
@@ -108,14 +128,14 @@ If you'd rather not run it, copy `d3d9.dll` by hand.
 ## Checking it yourself
 
 - **The safest way is to build it from this source** (see [README.md](README.md#build-it-yourself)) and use your own `d3d9.dll`.
-- To check the release file: the `d3d9.dll` in the v17 zip was compared with one built from this source using MSVC
-  19.44.35230. Only 7 of its 1,304,064 bytes differed: a compiler-made name that depends on the folder the source
-  is in. The build time stored in the file also changes if you build at another moment. SHA-256 of the `d3d9.dll` in the v17 zip:
-  `4fd78a8f816a52eeb4a244eb2ab97e9889f60cc7f7b7b68d297e7e2c05e73524`
+- To check the release file: the `d3d9.dll` in the v18 release was compared with one built from this source using MSVC
+  19.44.35230. Only 16 of its 1,404,928 bytes differed: two compiler-made names that depend on the folder the source is in,
+  and the build time stored in the file. SHA-256 of the `d3d9.dll` in v18 (the same file is in the zip and on its own):
+  `a7713f35ed8b2518d71efa169f4bdc8e317a1ba55f70d33510a7c168b5d10391`
 - To list every place that sends data, starts a program, loads a DLL or writes a file:
 
 ```sh
-grep -rnE "SendMessageToUser|CreateProcess|ShellExecute|LoadLibrary|ofstream|_wfopen|copy_file|CreateDirectory" src
+grep -rnE "SendMessageToUser|WinHttp|CreateProcess|ShellExecute|LoadLibrary|ofstream|_wfopen|copy_file|MoveFile|CreateDirectory" src
 ```
 
 ## Reporting a problem

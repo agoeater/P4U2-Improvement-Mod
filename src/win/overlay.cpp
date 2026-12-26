@@ -1,5 +1,7 @@
 #include "overlay.hpp"
 
+#include "../core/hitbox.hpp"
+
 #include <algorithm>
 #include <cmath>
 #include <cstring>
@@ -132,8 +134,13 @@ bool Overlay::begin(int* outW, int* outH) {
     alpha_ = 1.f;
     batch_.clear();
 
+    const GameRect g = gameRect(static_cast<int>(desc.Width), static_cast<int>(desc.Height));
+    ox_ = static_cast<float>(g.x);
+    oy_ = static_cast<float>(g.y);
     D3DVIEWPORT9 vp{0, 0, desc.Width, desc.Height, 0.f, 1.f};
     dev_->SetViewport(&vp);
+    const RECT clip{g.x, g.y, g.x + g.w, g.y + g.h};
+    dev_->SetScissorRect(&clip);
     dev_->SetVertexShader(nullptr);
     dev_->SetPixelShader(nullptr);
     dev_->SetRenderState(D3DRS_ZENABLE, FALSE);
@@ -147,7 +154,7 @@ bool Overlay::begin(int* outW, int* outH) {
     dev_->SetRenderState(D3DRS_LIGHTING, FALSE);
     dev_->SetRenderState(D3DRS_FOGENABLE, FALSE);
     dev_->SetRenderState(D3DRS_STENCILENABLE, FALSE);
-    dev_->SetRenderState(D3DRS_SCISSORTESTENABLE, FALSE);
+    dev_->SetRenderState(D3DRS_SCISSORTESTENABLE, TRUE);
     dev_->SetRenderState(D3DRS_FILLMODE, D3DFILL_SOLID);
     dev_->SetRenderState(D3DRS_COLORWRITEENABLE, 0xF);
     dev_->SetRenderState(D3DRS_SRGBWRITEENABLE, FALSE);
@@ -159,8 +166,8 @@ bool Overlay::begin(int* outW, int* outH) {
     dev_->SetSamplerState(0, D3DSAMP_ADDRESSV, D3DTADDRESS_CLAMP);
     dev_->SetTextureStageState(1, D3DTSS_COLOROP, D3DTOP_DISABLE);
     dev_->SetTextureStageState(1, D3DTSS_ALPHAOP, D3DTOP_DISABLE);
-    *outW = static_cast<int>(desc.Width);
-    *outH = static_cast<int>(desc.Height);
+    *outW = g.w;
+    *outH = g.h;
     return true;
 }
 
@@ -185,7 +192,7 @@ DWORD Overlay::fade(DWORD c) const {
 void Overlay::quad(float l, float t, float r, float b, DWORD tl, DWORD tr, DWORD bl, DWORD br, float u0, float v0,
                    float u1, float v1) {
     if (!inFrame_) return;
-    l -= .5f; t -= .5f; r -= .5f; b -= .5f;
+    l += ox_ - .5f; t += oy_ - .5f; r += ox_ - .5f; b += oy_ - .5f;
     const Vtx a{l, t, 0, 1, fade(tl), u0, v0}, c{r, t, 0, 1, fade(tr), u1, v0}, d{l, b, 0, 1, fade(bl), u0, v1},
         e{r, b, 0, 1, fade(br), u1, v1};
     batch_.insert(batch_.end(), {a, c, d, d, c, e});

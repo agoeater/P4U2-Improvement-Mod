@@ -341,6 +341,28 @@ int wmain(int argc, wchar_t** argv) {
             });
         };
         mc.onToolAction(Action::ToggleTools, t, &t);
+        // 新しい版のお知らせ
+        UpdateInfo up;
+        up.version = "19";
+        up.url = "x";
+        for (int i = 0; i < 40 && !mc.updateOpen(); ++i) {
+            for (auto& r : mc.toolsWindow().rows) if (r.selected && r.label == tr("アップデート")) { mc.onToolKey(MenuKey::Enter, t, &t); break; }
+            if (!mc.updateOpen()) mc.onToolKey(MenuKey::Down, t, &t);
+        }
+        auto updatePage = [&](const wchar_t* name, UpdateStage st) {
+            mc.setUpdate(st, up);
+            mc.setUpdatePercent(63);
+            shot(name, [&](int w, int h) { UiAnim a; a.shown = 1; drawMenu(o, mc.updateWindow(), w, h, s, theme, a, 0.1f); });
+        };
+        updatePage(L"update_found.bmp", UpdateStage::Found);
+        updatePage(L"update_loading.bmp", UpdateStage::Loading);
+        updatePage(L"update_done.bmp", UpdateStage::Done);
+        updatePage(L"update_failed.bmp", UpdateStage::InstallFailed);
+        updatePage(L"update_checkfailed.bmp", UpdateStage::CheckFailed);
+        mc.onUpdateKey(MenuKey::Backspace, t, &t);
+        for (int i = 0; i < 30 && mc.updateOpen(); ++i) { mc.tick(t, 13 + i / 60.0, W, H, &t); mc.onUpdateKey(MenuKey::Backspace, t, &t); }
+        mc.setUpdate(UpdateStage::Found, up);
+        mc.onToolAction(Action::ToggleTools, t, &t);
         menuPage(L"anywhere.bmp");
         for (int i = 0; i < 10; ++i) {
             bool at = false;
@@ -352,6 +374,40 @@ int wmain(int argc, wchar_t** argv) {
         for (int i = 0; i < 5; ++i) mc.onToolKey(MenuKey::Down, t, &t);
         mc.onToolKey(MenuKey::Right, t, &t);
         menuPage(L"anywhere_color.bmp");
+    }
+    {   // 16:9 でない画面の、余りの帯には何も描かないこと（帯はゲームが塗り直さないので、描くと残る）
+        const GameRect g = gameRect(W, H);
+        dev->Clear(0, nullptr, D3DCLEAR_TARGET, 0xFF123456, 1, 0);
+        for (int i = 0; i < 5; ++i) {
+            int w = 0, h = 0;
+            if (!o.begin(&w, &h)) { ++ng; break; }
+            if (w != g.w || h != g.h) ++ng;
+            o.fill(-9999, -9999, 9999, 9999, 0x4000FF00);
+            o.text("はみ出す文字 はみ出す文字", static_cast<float>(w) - 40, 100, 30, true, 0xFFFFFFFF);
+            o.round(-30, -30, 60, 60, 10, 0xFFFF0000);
+            o.end();
+        }
+        IDirect3DSurface9 *bb = nullptr, *sys = nullptr;
+        D3DLOCKED_RECT lr{};
+        dev->GetBackBuffer(0, 0, D3DBACKBUFFER_TYPE_MONO, &bb);
+        D3DSURFACE_DESC de{};
+        bb->GetDesc(&de);
+        dev->CreateOffscreenPlainSurface(de.Width, de.Height, de.Format, D3DPOOL_SYSTEMMEM, &sys, nullptr);
+        dev->GetRenderTargetData(bb, sys);
+        int outside = 0, inside = 0;
+        if (SUCCEEDED(sys->LockRect(&lr, nullptr, D3DLOCK_READONLY))) {
+            for (int y = 0; y < H; ++y) for (int x = 0; x < W; ++x) {
+                const bool same = (reinterpret_cast<const uint32_t*>(static_cast<const uint8_t*>(lr.pBits) + y * lr.Pitch)[x] & 0xFFFFFF) == 0x123456;
+                const bool in = x >= g.x && x < g.x + g.w && y >= g.y && y < g.y + g.h;
+                if (in && same) ++inside;
+                if (!in && !same) ++outside;
+            }
+            sys->UnlockRect();
+        } else ++ng;
+        std::printf("帯に描いた点 %d、絵の中で描けなかった点 %d\n", outside, inside);
+        ng += outside != 0 || inside != 0;
+        sys->Release();
+        bb->Release();
     }
     // 描画の重さ（CPU 時間）。何も描かないときとの差も見る
     auto cost = [&](const std::function<void(int, int)>& draw) {

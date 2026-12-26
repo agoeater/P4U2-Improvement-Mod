@@ -10,6 +10,7 @@
 //   3 Look    u16 通し番号、u8 キャラ、u8 カラー、u16 これから送る表（ビット 0〜7）
 //   4 Palette u16 通し番号、u8 表の番号、u8 0、256 色 x BGRA
 //   5 Bgm     i16 曲の番号（-1 = 選んでいない）
+//   6 Card    u8 対戦カードを 0 飛ばさない / 1 飛ばしたい / 2 飛ばしたくて、もう読み込みも終わった（v18 から。前の版は読み捨てる）
 #pragma once
 #include <array>
 #include <cstdint>
@@ -38,17 +39,19 @@ class Share {
 public:
     void reset();  // 対戦が終わった・相手が変わった
     // mine = 自分の今のカラー（まだ分からなければ nullptr）、bgm = 自分が選んだ曲（-1 = なし）
-    void tick(double now, ShareTransport& net, uint64_t peer, const ShareLook* mine, int bgm);
+    void tick(double now, ShareTransport& net, uint64_t peer, const ShareLook* mine, int bgm, int card = 0);
     bool connected() const { return modded_; }                     // 相手も mod を入れている
     const ShareLook* peerLook() const { return look_ ? &*look_ : nullptr; }
     int peerBgm() const { return bgm_; }
+    int peerCard() const { return card_; }
+    int cardSent() const { return cardSent_; }                     // 相手に送り終えた自分の Card
 
 private:
     void handle(const std::string& b, double now);
     uint64_t peer_ = 0;
     bool modded_ = false, helloSent_ = false, welcomeDue_ = false, lookDue_ = false, bgmDue_ = false;
-    int helloTries_ = 0, looksSent_ = 0, received_ = 0, bgm_ = -1, bgmSent_ = -1;
-    double nextHello_ = -1e9, nextWelcome_ = -1e9, nextLook_ = -1e9, nextPiece_ = -1e9;
+    int helloTries_ = 0, looksSent_ = 0, received_ = 0, bgm_ = -1, bgmSent_ = -1, card_ = 0, cardSent_ = 0, cards_ = 0;
+    double nextHello_ = -1e9, nextWelcome_ = -1e9, nextLook_ = -1e9, nextPiece_ = -1e9, nextCard_ = -1e9;
     uint16_t serial_ = 0;
     std::optional<ShareLook> sending_, look_, coming_;
     int nextSlot_ = kPaletteSlots;

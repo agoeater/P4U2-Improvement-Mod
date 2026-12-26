@@ -61,6 +61,11 @@ std::vector<ScreenRect> projectBoxes(const CharSnapshot& c, int player, const Ca
 void projectPoint(double worldX, double worldY, const Camera& cam, const Projection& pr,
                   double screenW, double screenH, float* outX, float* outY);
 
+// ゲームの絵が出ている範囲。ゲームはいつも 16:9 で描き、横長・縦長の画面では余りが黒い帯になる。
+// 帯はゲームが塗り直さないので、そこに描いたものは残り続ける。mod はこの範囲の中だけに描く
+struct GameRect { int x = 0, y = 0, w = 0, h = 0; };
+GameRect gameRect(int screenW, int screenH);
+
 // 画面外に完全に出ている四角形・幅や高さが 0 以下のものを除く
 std::vector<ScreenRect> clipToScreen(const std::vector<ScreenRect>& in, double screenW, double screenH);
 

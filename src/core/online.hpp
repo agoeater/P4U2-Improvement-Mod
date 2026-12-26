@@ -47,6 +47,7 @@ struct OnlineConfig {
     bool flow = false; // 計測用: 試合と試合の間の場面と時間を残すか（flow_log.hpp）
     enum class ShareMode { Off, Color, All };
     ShareMode share = ShareMode::All;  // 同じ mod を入れている相手とカラー・曲を送り合うか
+    bool cardSkip = false;  // 対戦カードを飛ばすか。2 人部屋のプレイヤーマッチで、相手も同じ mod でオンにしているときだけ
     int bgm = -1;      // オンラインの対戦で鳴らす曲（-1 = ゲームのまま）
     std::string bgmFile;  // 取り込んだ曲を選んだときの名前（こちらは相手に送らない）
     bool graph = true; // 対戦中の右下のグラフを出すか
@@ -99,6 +100,7 @@ public:
     std::vector<MatchRecord> takeMatches() { return std::exchange(fresh_, {}); }  // まだ保存していない記録
 
     bool battle() const { return battle_; }         // オンラインの対戦中（観戦は含まない）
+    bool duel() const { return battle_ && duel_; }  // 2 人だけの部屋のプレイヤーマッチ
     bool connected() const { return connected_; }   // 観戦も含む。安全ゲートの「オンラインの証拠」に使う
     bool loaded() const { return !data_.empty(); }  // 自分の戦績が読めている
     const std::vector<MatchRecord>& log() const { return log_; }
@@ -117,7 +119,7 @@ private:
     std::string clock_;
     Link link_;
     bool wantLink_ = false;
-    bool battle_ = false, connected_ = false, ranked_ = false;
+    bool battle_ = false, connected_ = false, ranked_ = false, duel_ = false;
     bool fought_ = false;               // 前の記録のあとに対戦した（読み込みなどで値が変わっただけのときは記録しない）
     int result_ = -1;                   // 今（直前）の試合の結果。0 = 勝ち、1 = 負け、2 = ほか
     Player opp_;                        // 今（直前）の相手

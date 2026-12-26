@@ -30,6 +30,8 @@ constexpr int32_t kLoadFirstHalf = 3;
 // 入力: 親 +0x60 からパッド 4 つ → +0x38 → +0x18 が押されているボタン（下位 4 ビットは方向）
 constexpr uint64_t kPads = 0x60, kPadDevice = 0x38, kPadHeld = 0x18;
 constexpr uint32_t kPadButtons = 0xFFFFFF00;
+constexpr uint64_t kVsError = 0x4, kNetOn = 0x2D4, kNetError = 0x2D8;
+constexpr int kSceneCard = 0xB, kSceneBattle = 0xC;
 constexpr int32_t kVsEnd = 0x1000, kVsLeaving = 0x1013;
 
 struct Chara { const char* name; bool shadow; };
@@ -285,6 +287,31 @@ void SceneControl::tickSkip(const IMemory& m, IMemoryWriter& w, bool pressed) {
     }
 }
 
+bool SceneControl::onlineCardReady(const IMemory& m) const {
+    if (!c_.configured() || idle_ != 0) return false;
+    const auto a = resolve(c_.vsCtr, m), net = resolve(c_.net, m);
+    if (!a || !net) return false;
+    auto is = [](std::optional<int32_t> v, int32_t want) { return v && *v == want; };
+    if (!is(readInfo(m, kMode), kModeOnline) || !is(readInfo(m, kScene), kSceneCard)) return false;
+    if (!is(readAs<int32_t>(m, *net + kNetOn), 1) || !is(readAs<int32_t>(m, *net + kNetError), 0) || !is(readAs<int32_t>(m, *a + kVsError), 0)) return false;
+    const auto sys = readInfo(m, kSysFlags), flags = readAs<int32_t>(m, *a + kVsFlags);
+    return sys && !(*sys & 0x10000) && flags && !(*flags & (kVsLeaving | 2)) && loadReady(m);
+}
+
+bool SceneControl::onlineCardOver(const IMemory& m) const {
+    const auto scene = readInfo(m, kScene);
+    return !scene || (*scene != kSceneCard && *scene != kSceneBattle);
+}
+
+bool SceneControl::endOnlineCard(const IMemory& m, IMemoryWriter& w) {
+    if (!onlineCardReady(m)) return false;
+    const auto a = resolve(c_.vsCtr, m);
+    const int32_t v = *readAs<int32_t>(m, *a + kVsFlags) | kVsEnd;
+    if (!w.write(*a + kVsFlags, &v, 4)) return false;
+    ++onlineSkipped_;
+    return true;
+}
+
 // 読み直しの処理は 1P を「シャドウがあるならシャドウ」に変えてしまうので、選んだタイプに戻す
 void SceneControl::tickFixType(const IMemory& m, IMemoryWriter& w) {
     if (fixTicks_ <= 0) return;
@@ -320,9 +347,18 @@ std::vector<int> SceneControl::readList(const IMemory& m, uint64_t count, uint64
 
 int SceneControl::currentBgm(const IMemory& m) const { return readInfo(m, kBgm).value_or(-1); }
 
+// ゲームの一覧はキャラ選択の画面で作られる。起動した直後や、メインメニューから直接トレーニングを始めたあとは空なので、
+// そのときは覚えておいたもの（v）を使う。今のものが無ければ足す
+static std::vector<int> own(std::vector<int> v, int cur) {
+    if (std::find(v.begin(), v.end(), cur) == v.end()) v.insert(v.begin(), cur);
+    return v;
+}
+
 std::vector<int> SceneControl::bgmList(const IMemory& m) const {
     const int cur = currentBgm(m);
-    return cur < 0 ? std::vector<int>{} : readList(m, kSelBgmCount, kSelBgms, kBgmIds, cur);
+    if (cur < 0) return {};
+    auto v = readList(m, kSelBgmCount, kSelBgms, kBgmIds, cur);
+    return v.size() < 2 ? own(c_.bgmOwned, cur) : v;
 }
 
 std::vector<int> SceneControl::ownedBgm(const IMemory& m) const {
@@ -345,8 +381,10 @@ bool SceneControl::setBgm(const IMemory& m, IMemoryWriter& w, int id) const {
     return a && w.write(*a + kBgm, &v, 4);
 }
 
-bool SceneControl::quickReady(const IMemory& m, const Permissions& perm) const {
-    if (!c_.configured() || !c_.charChange || !c_.quick || !perm.sound || perm.category == ModeCategory::Online || !offline(m)) return false;
+bool SceneControl::quickReady(const IMemory& m, const Permissions& perm) const { return c_.charChange && c_.quick && atMainMenu(m, perm); }
+
+bool SceneControl::atMainMenu(const IMemory& m, const Permissions& perm) const {
+    if (!c_.configured() || !perm.sound || perm.category == ModeCategory::Online || !offline(m)) return false;
     auto net = resolve(c_.net, m);
     const auto state = net ? readAs<int32_t>(m, *net) : std::nullopt;
     if (!state || *state != 0) return false;  // 同じ場面でも、オンラインの部屋やロビーにいる
@@ -362,17 +400,18 @@ bool SceneControl::loadLists(const IMemory& m) {
     bgm_ = *bg;
     auto sel = resolve(c_.select, m);
     auto n = sel ? readAs<int32_t>(m, *sel + kSelColors) : std::nullopt;
-    colors_ = n && *n >= 1 && *n <= 32 ? *n : quick_ && c_.colorsOwned > 0 ? c_.colorsOwned : c_.colorMax;
-    if (quick_) {  // 起動した直後は一覧がまだ空なので、覚えておいたものを使う
+    colors_ = n && *n >= 1 && *n <= 32 ? *n : c_.colorsOwned > 0 ? c_.colorsOwned : c_.colorMax;
+    if (quick_) {
         if (c_.last) { stage_ = c_.last->stage; bgm_ = c_.last->bgm; }
         else if (stage_ < 0 || stage_ >= kStageIds || bgm_ < 0 || bgm_ >= kBgmIds) stage_ = bgm_ = 0;
-        auto own = [](std::vector<int> v, int cur) { if (std::find(v.begin(), v.end(), cur) == v.end()) v.insert(v.begin(), cur); return v; };
         stages_ = own(c_.stagesOwned, stage_);
         bgms_ = own(c_.bgmOwned, bgm_);
         return true;
     }
     stages_ = readList(m, kSelStageCount, kSelStages, kStageIds, stage_);
     bgms_ = readList(m, kSelBgmCount, kSelBgms, kBgmIds, bgm_);
+    if (stages_.size() < 2) stages_ = own(c_.stagesOwned, stage_);
+    if (bgms_.size() < 2) bgms_ = own(c_.bgmOwned, bgm_);
     return true;
 }
 

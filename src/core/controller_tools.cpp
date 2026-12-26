@@ -185,6 +185,7 @@ void Controller::openTools(const IMemory& mem) {
     scene_.hideMenu();
     menu_.close();
     lastMenu_ = Menu::Tools;
+    updateOpen_ = false;
     toolsOpen_ = true;
     toolMsg_.clear();
     library_.refresh();
@@ -198,6 +199,28 @@ void Controller::openTools(const IMemory& mem) {
     const int cur = perm_.trainingWrites && keepBgm_ >= 0 ? keepBgm_ : scene_.currentBgm(mem);
     if (std::find(bgmList_.begin(), bgmList_.end(), bgmPick_) == bgmList_.end() || perm_.trainingWrites)
         bgmPick_ = std::find(bgmList_.begin(), bgmList_.end(), cur) != bgmList_.end() ? cur : bgmList_.empty() ? -1 : bgmList_.front();
+}
+
+void Controller::playBgmPick(const IMemory& mem) {
+    bgmRequest_ = bgmPick_;
+    keepBgm_ = perm_.trainingWrites && isMusicFile(bgmPick_) ? bgmPick_ : -1;
+    keepBase_ = scene_.currentBgm(mem);
+    keepDue_ = false;
+    toolMessage(tr("曲を読み込んでいます"));
+}
+
+void Controller::musicAdded(const IMemory& mem, const std::vector<std::string>& names, bool failed) {
+    music_.refresh();
+    bgmList_.erase(std::remove_if(bgmList_.begin(), bgmList_.end(), isMusicFile), bgmList_.end());
+    bgmList_.insert(bgmList_.end(), music_.ids().begin(), music_.ids().end());
+    const int id = names.empty() ? -1 : music_.find(names.front());
+    if (id >= 0) {
+        bgmPick_ = id;
+        if (bgmUsable_ && perm_.sound) playBgmPick(mem);
+        else toolMessage(tr("曲を追加しました"));
+    }
+    if (failed) toolMessage(tr("追加できない曲がありました"));
+    else if (names.empty()) toolMsg_.clear();
 }
 
 // 持っている曲の一覧は、キャラ選択を開くまで空。見えたら覚えておき、次の起動からはメニューでもすぐ選べるようにする
@@ -223,6 +246,15 @@ void Controller::swapSide(const IMemory& mem, IMemoryWriter* writer) {
     const bool ok = writer->write(*p, v, 8) && writer->write(*o, &side, 4);
     if (ok) { ownerSide_ = side; damage_.reset(); inputLog_.clear(); }
     toolMessage(!ok ? tr("切り替えられませんでした") : side ? tr("2P 側を操作します") : tr("1P 側を操作します"));
+}
+
+void Controller::requestRestart(const IMemory& mem, IMemoryWriter* writer) {
+    releasePause(mem, writer);
+    releaseDummy(mem, writer);
+    releaseHud(mem, writer);
+    restart_ = true;
+    closeTools();
+    updateOpen_ = false;
 }
 
 void Controller::closeTools() {
@@ -310,6 +342,7 @@ std::vector<Controller::ToolRow> Controller::toolRows() const {
         section(tr("オンライン"));
         field(Tool::ShareMode, tr("共有"), s_.online.share == M::All ? tr("カラーと曲") : s_.online.share == M::Color ? tr("カラーだけ") : tr("しない"), true,
               share_.connected() ? tr("相手も同じ mod です") : tr("同じ mod の相手と"));
+        field(Tool::CardSkip, tr("対戦カード"), s_.online.cardSkip ? tr("飛ばす") : tr("そのまま"), true, share_.peerCard() ? tr("相手もオンです") : tr("2 人ともオンのとき")).tone = s_.online.cardSkip ? Tone::Good : Tone::Dim;
         if (bgmUsable_) {
             const auto list = onlineSongs();
             const auto it = std::find(list.begin(), list.end(), onlineSong());
@@ -333,13 +366,20 @@ std::vector<Controller::ToolRow> Controller::toolRows() const {
         const auto it = std::find(bgmList_.begin(), bgmList_.end(), bgmPick_);
         field(Tool::Bgm, tr("曲"), songTitle(bgmPick_), true, std::to_string(it - bgmList_.begin() + 1) + "/" + std::to_string(bgmList_.size()));
     }
-    if (bgmUsable_) field(Tool::MusicFolder, tr("曲を追加"), tr("フォルダを開く"), true, "mp3, m4a, wav");
+    if (bgmUsable_) field(Tool::MusicAdd, tr("曲を追加"), tr("ファイルを選ぶ"), true, "mp3, m4a, wav");
     if (s_.color.configured()) field(Tool::ColorPage, tr("カラー"), tr("色を編集する"));
     if (padSlots_[0] && padSlots_[1] && s_.tools.ownerSide.valid && perm_.overlay && !perm_.replayWrites)
         field(Tool::PadSwap, tr("操作する側"), ownerSide_ ? "2P" : "1P", training);
     field(Tool::PadPage, tr("ボタン"), tr("アケコンの割り当て"));
     field(Tool::Vsync, tr("垂直同期"), s_.graphics.vsync < 0 ? tr("ゲームのまま") : s_.graphics.vsync ? tr("入") : tr("切"), true, tr("次の起動から"));
     field(Tool::Language, tr("言語 / Language"), langName(lang()));
+    if (!online_.battle()) {
+        const auto st = update_.stage;
+        const std::string v = "v" + update_.info.version;
+        const bool news = st == UpdateStage::Found || st == UpdateStage::Done;
+        field(Tool::Update, tr("アップデート"), st == UpdateStage::Found ? trf("{0} が出ています", v) : st == UpdateStage::Done ? tr("再起動すると新しい版になります") : st == UpdateStage::Loading ? tr("ダウンロード中")
+              : st == UpdateStage::Latest ? tr("最新です") : tr("確認する"), true, "v" P4IM_VERSION).tone = news ? Tone::Accent : Tone::Normal;
+    }
     UiRow b;
     b.kind = Kind::Button;
     b.label = restartArmed_ ? tr("もう一度押すと、ゲームを閉じて起動し直します") : tr("ゲームを再起動");
@@ -499,7 +539,7 @@ void Controller::toolAct(Tool id, int dir, const IMemory& mem, IMemoryWriter* wr
             break;
         case Tool::Bgm: {
             if (bgmList_.empty() || !perm_.sound || !writer) break;
-            if (press) { bgmRequest_ = bgmPick_; keepBgm_ = perm_.trainingWrites && isMusicFile(bgmPick_) ? bgmPick_ : -1; keepBase_ = scene_.currentBgm(mem); keepDue_ = false; toolMessage(tr("曲を読み込んでいます")); break; }
+            if (press) { playBgmPick(mem); break; }
             const int n = static_cast<int>(bgmList_.size());
             const int at = static_cast<int>(std::find(bgmList_.begin(), bgmList_.end(), bgmPick_) - bgmList_.begin());
             bgmPick_ = bgmList_[static_cast<size_t>(((at + dir) % n + n) % n)];
@@ -511,6 +551,10 @@ void Controller::toolAct(Tool id, int dir, const IMemory& mem, IMemoryWriter* wr
             pendingToolIni_.push_back({"online", "share", v == 0 ? "all" : v == 1 ? "color" : "off"});
             break;
         }
+        case Tool::CardSkip:
+            s_.online.cardSkip = !s_.online.cardSkip;
+            pendingToolIni_.push_back({"online", "card_skip", s_.online.cardSkip ? "true" : "false"});
+            break;
         case Tool::OnlineBgm: {
             const auto list = onlineSongs();
             if (list.empty()) break;
@@ -523,8 +567,8 @@ void Controller::toolAct(Tool id, int dir, const IMemory& mem, IMemoryWriter* wr
             pendingToolIni_.push_back({"online", "bgm_file", escapeName(s_.online.bgmFile)});
             break;
         }
-        case Tool::MusicFolder:
-            if (press) { musicFolder_ = true; toolMessage(tr("曲を入れたら、この画面を開き直すと選べます")); }
+        case Tool::MusicAdd:
+            if (press) { musicPick_ = true; toolMessage(tr("開いた画面で、曲のファイルを選んでください")); }
             break;
         case Tool::Language:
             setLang(static_cast<Lang>(cycle(static_cast<int>(lang()), kLangs)));
@@ -537,13 +581,9 @@ void Controller::toolAct(Tool id, int dir, const IMemory& mem, IMemoryWriter* wr
         case Tool::Restart:
             if (!press) break;
             if (!restartArmed_) { restartArmed_ = true; break; }
-            restartArmed_ = false;
-            releasePause(mem, writer);
-            releaseDummy(mem, writer);
-            releaseHud(mem, writer);
-            restart_ = true;
-            closeTools();
+            requestRestart(mem, writer);
             break;
+        case Tool::Update: if (press) openUpdate(false); break;
         case Tool::Pad0: case Tool::Pad1: case Tool::Pad2: case Tool::Pad3: {
             const int i = static_cast<int>(id) - static_cast<int>(Tool::Pad0);
             if (press) { padAssign_ = i; padUnion_ = 0; padArmed_ = false; }

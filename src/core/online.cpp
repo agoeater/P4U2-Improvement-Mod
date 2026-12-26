@@ -27,6 +27,8 @@ constexpr int kOppLoaded = 4;
 constexpr uint64_t kSlotId = 8, kSteamUser = 0x01100001;  // 番号の上の 32 ビット（ふつうの利用者）
 constexpr uint64_t kSlotFlags = 0x38, kSlotRank = 0x65, kSlotColor = 0x66, kSlotResult = 0x68, kSlotPsr = 0x74;
 // 対戦の状態の中の位置
+constexpr uint64_t kMembers = 0x18468;  // 部屋にいる人数（部屋の情報の中）
+constexpr int kKindPlayer = 1;
 constexpr uint64_t kMatchKind = 0x240, kMatchOn = 0x2D4, kMatchRole = 0x2DC;
 
 constexpr int kShadowOf[] = {0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 11, 13, 14, 17, 18};  // 通信用の番号 22〜36
@@ -163,6 +165,7 @@ OnlineConfig OnlineConfig::fromIni(const Ini& ini, std::vector<std::string>* w) 
     c.graph = ini.getBool("online", "graph", true);
     const std::string share = lower(trim(ini.get("online", "share", "all")));
     c.share = share == "off" ? ShareMode::Off : share == "color" ? ShareMode::Color : ShareMode::All;
+    c.cardSkip = ini.getBool("online", "card_skip", false);
     c.bgm = static_cast<int>(std::clamp<int64_t>(ini.getInt("online", "bgm", -1), -1, 0xFFF));
     c.bgmFile = unescapeName(ini.get("online", "bgm_file"));
     if (!c.bgmFile.empty()) c.bgm = -1;
@@ -267,7 +270,7 @@ void OnlineInfo::tick(const IMemory& mem, double now, NetMeter& net, double samp
 
 void OnlineInfo::readBattle(const IMemory& mem, double now, NetMeter& net, double sampleHz) {
     const bool was = battle_;
-    battle_ = connected_ = false;
+    battle_ = connected_ = duel_ = false;
     const Link before = link_;
     link_ = {};
     const auto match = resolve(cfg_.match, mem), room = resolve(cfg_.session, mem);
@@ -285,7 +288,9 @@ void OnlineInfo::readBattle(const IMemory& mem, double now, NetMeter& net, doubl
         nextSample_ = now;
     }
     fought_ = true;
-    ranked_ = readAs<int32_t>(mem, *match + kMatchKind).value_or(-1) == 0;
+    const int kind = readAs<int32_t>(mem, *match + kMatchKind).value_or(-1);
+    ranked_ = kind == 0;
+    duel_ = kind == kKindPlayer && readAs<uint8_t>(mem, *room + kMembers).value_or(0) == 2;
 
     // 自分と相手の番号札。相手は、有効なものが読めた最後の値を持っておく（切断で消えることがある）
     if (const uint64_t self = readAs<uint64_t>(mem, *room + kSelfSlot).value_or(0)) {

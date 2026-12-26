@@ -2150,6 +2150,24 @@ TEST(char_change_looks_stage_bgm) {
     s2.onKey(MenuKey::Right); CHECK(s2.stage() == 12);
     s2.onKey(MenuKey::Down); s2.onKey(MenuKey::Right); CHECK(s2.bgm() == 68);
 }
+TEST(char_change_after_quick_start) {  // キャラ選択を通らずに始めたトレーニングでも、ステージと曲を選べる
+    FakeMemory m; sceneMem(m, 9, 3);
+    const uint64_t S = 0x140000000ull + 0xEC1BC0;
+    m.set<int32_t>(S + 0x4C8, 0); m.set<int32_t>(S + 0x740, 0);
+    for (int i = 0; i < 40; ++i) m.set<int32_t>(S + 0x3EC + 4 * static_cast<uint64_t>(i), 0);
+    m.set<int32_t>(G + 0x4A8, 12); m.set<int32_t>(G + 0x4AC, 68);
+    SceneConfig c = sceneCfg();
+    c.stagesOwned = {12, 20, 33};
+    c.bgmOwned = {0, 13, 68};
+    SceneControl s(c);
+    CHECK(s.bgmList(m) == std::vector<int>({0, 13, 68}));  // ツールの「曲」
+    CHECK(s.openMenu(m, trainingPerm()) && s.stage() == 12 && s.bgm() == 68);
+    for (int i = 0; i < 10; ++i) s.onKey(MenuKey::Down);
+    s.onKey(MenuKey::Right); CHECK(s.stage() == 20);
+    s.onKey(MenuKey::Right); CHECK(s.stage() == 33);
+    s.onKey(MenuKey::Down); s.onKey(MenuKey::Left); CHECK(s.bgm() == 13);
+    CHECK(s.apply(m, m, trainingPerm()) && m.get<int32_t>(G + 0x4A8) == 33 && m.get<int32_t>(G + 0x4AC) == 13);
+}
 TEST(char_change_refused) {
     FakeMemory m; sceneMem(m, 9, 3);
     SceneControl s(sceneCfg());
@@ -3343,10 +3361,34 @@ TEST(music_files_and_tools) {
     auto shown = [&](const char* label) { for (auto& r : c.toolsWindow().rows) if (r.label == std::string(label)) return r.value; return std::string(); };
     run(200);
     c.onToolAction(Action::ToggleTools, g.m, &g.m);
-    CHECK(shown("曲を追加") == "フォルダを開く");
+    CHECK(shown("曲を追加") == "ファイルを選ぶ");
     goRow(c, g.m, "曲を追加");
     c.onToolKey(MenuKey::Enter, g.m, &g.m);
-    CHECK(c.consumeMusicFolder() && !c.consumeMusicFolder());
+    CHECK(c.consumeMusicPick() && !c.consumeMusicPick());
+    // 選んだ曲は、画面を開き直さなくても選ばれて鳴る。取り消したら何も変わらない
+    c.musicAdded(g.m, {}, false);
+    CHECK(!c.takeBgm());
+    const fs::path outside = fs::temp_directory_path() / "p4im_music_test_src";
+    fs::remove_all(outside);
+    fs::create_directories(outside);
+    auto src = [&](const char* n, const char* text) { std::ofstream(outside / fs::u8path(n)) << text; return outside / fs::u8path(n); };
+    const std::string added = importMusic(src("新曲.mp3", "one"), dir);
+    CHECK(added == "新曲.mp3" && fs::exists(dir / fs::u8path(added)) && fs::exists(outside / fs::u8path("新曲.mp3")));
+    CHECK(importMusic(outside / fs::u8path("新曲.mp3"), dir) == "新曲.mp3");                         // 同じ中身は写さない
+    CHECK(importMusic(src("新曲.mp3", "two"), dir) == "新曲 (2).mp3");                               // 名前だけ同じ。前の曲は消さない
+    { std::ifstream in(dir / fs::u8path("新曲.mp3")); std::string s; in >> s; CHECK(s == "one"); }
+    CHECK(importMusic(dir / fs::u8path("新曲.mp3"), dir) == "新曲.mp3");                             // もうフォルダの中にある
+    CHECK(importMusic(src("memo.txt", "x"), dir).empty() && importMusic(outside / "none.mp3", dir).empty());
+    c.musicAdded(g.m, {added}, false);
+    CHECK(shown("曲") == "新曲");
+    { const auto got = c.takeBgm(); CHECK(got && c.music().title(*got) == "新曲"); }
+    c.musicAdded(g.m, {}, true);
+    CHECK(!c.takeBgm() && c.lastMessage() == "追加できない曲がありました");
+    for (auto n : {"新曲.mp3", "新曲 (2).mp3"}) fs::remove(dir / fs::u8path(n));
+    fs::remove_all(outside);
+    c.musicAdded(g.m, {}, false);
+    c.onToolAction(Action::ToggleTools, g.m, &g.m);
+    c.onToolAction(Action::ToggleTools, g.m, &g.m);
     goRow(c, g.m, "曲");
     for (int i = 0; i < 10 && shown("曲") != "曲"; ++i) c.onToolKey(MenuKey::Right, g.m, &g.m);
     CHECK(shown("曲") == "曲");
@@ -3467,6 +3509,130 @@ TEST(share_in_online_match) {
     }
 }
 
+// 2 人とも設定がオンで、2 人とも読み込みが終わったときだけ、オンラインの対戦カードを飛ばす
+struct CardPair {
+    static constexpr uint64_t R = FakeGame::ROOM, Q = FakeGame::MATCH, S0 = 0x220000000ull, S1 = 0x220001000ull;
+    static constexpr uint64_t VS = FakeGame::MAIN + 0x50000, LIST = 0x230000000ull, INFO = ToolGame::INFO;
+    ColorGame g[2];
+    FakeNet n;
+    std::unique_ptr<Controller> c[2];
+    double t = 0;
+    int count = 0;
+    CardPair(const char* on0, const char* on1) {
+        for (int p = 0; p < 2; ++p) {
+            auto& m = g[p].m;
+            for (uint64_t s : {S0, S1}) for (int i = 0; i < 0x80; ++i) m.set<uint8_t>(s + i, 0);
+            m.set<uint32_t>(S0 + 0x38, 2); m.set<uint32_t>(S1 + 0x38, 3);
+            m.set<uint64_t>(S0 + 8, n.end[0].id); m.set<uint64_t>(S1 + 8, n.end[1].id);
+            m.set<uint64_t>(R + 0x189B0, S0); m.set<uint64_t>(R + 0x189B8, S1); m.set<uint64_t>(R + 0x18978, p ? S1 : S0);
+            m.set<uint8_t>(R + 0x18468, 2);
+            m.set<int32_t>(Q + 0x240, 1); m.set<int32_t>(Q + 0x2D4, 1); m.set<int32_t>(Q + 0x2D8, 0);
+            m.set<int32_t>(FakeGame::MAIN + 0x1000, 8);
+            m.set<int32_t>(INFO + 0x8C, 0); m.set<int32_t>(INFO + 0x90, 4); m.set<int32_t>(INFO + 0x94, 7);
+            m.set<int32_t>(VS + 4, 0); m.set<int32_t>(VS + 8, 0x1E4); m.set<int32_t>(VS + 0x190, 0x1000);  // 前の試合のカードの残り
+            m.set<uint64_t>(FakeGame::MAIN + 0x58000, LIST); m.set<uint64_t>(LIST + 8, LIST + 0x1000);
+            m.set<uint64_t>(LIST + 0x1018, LIST + 0x2000);
+            m.set<uint64_t>(LIST + 0x2000, FakeGame::MAIN + 0x599250); m.set<uint64_t>(LIST + 0x2008, 0);
+            m.set<int32_t>(LIST + 0x2000 + 0x79AC, 2); m.set<int32_t>(LIST + 0x2000 + 0x79B4, 0);
+            auto put = [&](const std::string& sec, const std::string& text) { g[p].ini.insert(g[p].ini.find(sec) + sec.size(), text); };
+            put("[online]\n", p ? on1 : on0);
+            put("[scene]\n", "vs_skip = true\nvs_skip_auto = true\nvs_skip_modes = 4, 9\nnet = $main+0x130000\nvs_ctr = $main+0x50000\ntasks = $main+0x58000\nload_task_vtable = 0x599250\n");
+            c[p] = std::make_unique<Controller>(makeController(g[p], nullptr));
+            c[p]->setShareTransport(&n.end[p]);
+        }
+    }
+    void run(int k, bool with1 = true) {
+        for (int i = 0; i < k; ++i, t += 1.0 / 60) {
+            ++count;
+            for (int p = 0; p < (with1 ? 2 : 1); ++p) {
+                auto& m = g[p].m;
+                if (m.get<int32_t>(INFO + 0x94) == 0xB && !(flags(p) & 0x1000)) m.set<int32_t>(VS + 8, count);
+                c[p]->setPressed(true);
+                c[p]->tick(m, t, 1920, 1080, &m);
+            }
+        }
+    }
+    int32_t flags(int p) { return g[p].m.get<int32_t>(VS + 0x190); }
+    void scene(int s) { for (auto& x : g) { x.m.set<int32_t>(INFO + 0x94, s); if (s == 0xB) x.m.set<int32_t>(VS + 0x190, 0); } }
+    void loaded(int p, int v = 3) { g[p].m.set<int32_t>(LIST + 0x2000 + 0x79B4, v); }
+    int skipped(int p) { return c[p]->scene().onlineSkipped(); }
+};
+TEST(online_card_skip_needs_both) {
+    const char *on = "card_skip = true\n", *alone = "card_skip = true\nshare = off\n";
+    {
+        CardPair x(on, alone);                       // 共有を切っていても、カードだけで使える
+        x.run(120);
+        CHECK(x.c[0]->share().peerCard() == 1 && x.c[1]->share().peerCard() == 1);
+        CHECK(!x.skipped(0) && !x.skipped(1));       // キャラ選択では何もしない
+        x.scene(0xB); x.run(60);
+        CHECK(x.flags(0) == 0 && x.flags(1) == 0);   // 2 人とも読み込み中
+        x.loaded(0); x.run(60);
+        CHECK(x.flags(0) == 0 && x.flags(1) == 0);   // 片方だけ終わった。ボタンや vs_skip_auto でも飛ばない
+        x.loaded(1); x.run(3);
+        CHECK(x.flags(0) == 0x1000 && x.flags(1) == 0x1000 && x.skipped(0) == 1 && x.skipped(1) == 1);
+        x.scene(0xC); x.run(200);
+        CHECK(x.skipped(0) == 1 && x.skipped(1) == 1);
+        // 次の試合。前の試合の合図では飛ばない
+        x.loaded(0, 0); x.loaded(1, 0);
+        x.scene(7); x.run(60);
+        CHECK(x.c[0]->share().peerCard() == 1);
+        x.scene(0xB); x.loaded(0); x.run(60);
+        CHECK(x.flags(0) == 0);
+        x.loaded(1); x.run(3);
+        CHECK(x.skipped(0) == 2 && x.skipped(1) == 2);
+    }
+    {
+        CardPair x(on, alone);                       // 途中で部屋の情報が切れて、つなぎ直しても同じ
+        x.run(60);
+        for (auto& e : x.g) e.m.set<int32_t>(CardPair::Q + 0x2D4, 0);
+        x.run(60);
+        for (auto& e : x.g) e.m.set<int32_t>(CardPair::Q + 0x2D4, 1);
+        x.run(120); x.scene(0xB); x.loaded(0); x.loaded(1); x.run(5);
+        CHECK(x.skipped(0) == 1 && x.skipped(1) == 1);
+    }
+    auto never = [&](const char* a, const char* b, auto&& change) {
+        CardPair x(a, b);
+        change(x);
+        x.run(120); x.scene(0xB); x.loaded(0); x.loaded(1);
+        change(x);
+        x.run(120);
+        CHECK(!x.skipped(0) && !x.skipped(1) && x.flags(0) == 0 && x.flags(1) == 0);
+    };
+    auto all = [](uint64_t at, int32_t v) { return [=](CardPair& x) { for (auto& e : x.g) e.m.set<int32_t>(at, v); }; };
+    never(on, "", [](CardPair&) {});                                                  // 相手がオフ
+    never("", "", [](CardPair&) {});                                                  // 既定はオフ
+    never(on, on, all(CardPair::Q + 0x240, 0));                                       // ランクマッチ
+    never(on, on, all(CardPair::Q + 0x2DC, 2));                                       // 観戦
+    never(on, on, [](CardPair& x) { for (auto& e : x.g) e.m.set<uint8_t>(CardPair::R + 0x18468, 3); });  // 3 人以上の部屋
+    never(on, on, all(CardPair::Q + 0x2D8, 1));                                       // 通信の異常
+    never(on, on, all(CardPair::VS + 4, 1));
+    never(on, on, all(CardPair::INFO + 0x8C, 0x10000));
+    never(on, on, all(CardPair::INFO + 0x90, 9));                                     // モードが合わない
+    never(on, on, [](CardPair& x) { x.g[1].m.set<int32_t>(CardPair::Q + 0x240, 0); });  // 片方だけ条件に合わない
+    {
+        CardPair x(on, on);                          // 相手が mod を入れていない
+        x.scene(0xB); x.loaded(0); x.run(300, false);
+        CHECK(!x.skipped(0) && x.n.end[0].sent == 1);
+    }
+    {
+        CardPair x(on, "");                          // ツールで切り替えられて、すぐ相手に伝わる
+        auto& m = x.g[1].m;
+        x.run(120);
+        CHECK(x.c[0]->share().peerCard() == 0);
+        x.c[1]->onToolAction(Action::ToggleTools, m, &m);
+        goRow(*x.c[1], m, "対戦カード");
+        x.c[1]->onToolKey(MenuKey::Right, m, &m);
+        bool saved = false;
+        for (auto& v : x.c[1]->takeToolIni()) saved |= v.section == "online" && v.key == "card_skip" && v.value == "true";
+        CHECK(saved);
+        x.run(30);
+        CHECK(x.c[0]->share().peerCard() == 1);
+        x.c[1]->onToolKey(MenuKey::Right, m, &m);
+        x.run(30);
+        CHECK(x.c[0]->share().peerCard() == 0);
+    }
+}
+
 // ---------------------------------------------------------------- 言語
 
 // かな・漢字があるか（・や記号は数えない）
@@ -3553,6 +3719,162 @@ TEST(i18n_everything_translated) {
         const bool ok = used.count(k) || k.find('@') != std::string::npos || k.rfind("溜", 0) == 0;
         if (!ok) std::printf("  使われていない訳: %s\n", k.c_str());
         CHECK(ok);
+    }
+}
+
+// ---------------------------------------------------------------- 新しい版の確認
+static std::string releaseJson(const std::string& tag, const std::string& extra = "", const std::string& name = "d3d9.dll", const std::string& at = "https://github.com/agoeater/P4U2-Improvement-Mod/releases/download/") {
+    return "{\"tag_name\":\"" + tag + "\",\"draft\":false,\"body\":\"a \\\"b\\\" \\u3042\\n[]{}\",\"author\":{\"id\":-1.5e3,\"x\":null},\"assets\":[{\"name\":\"other.zip\",\"size\":5000,\"digest\":null,\"browser_download_url\":\"https://x/\"},"
+           "{\"name\":\"" + name + "\",\"size\":1304064,\"digest\":\"sha256:" + std::string(64, 'A') + "\",\"browser_download_url\":\"" + at + tag + "/d3d9.dll\"}]" + extra + "}";
+}
+TEST(game_rect_16_9) {
+    auto is = [](int sw, int sh, int x, int y, int w, int h) { const auto r = gameRect(sw, sh); return r.x == x && r.y == y && r.w == w && r.h == h; };
+    CHECK(is(1920, 1080, 0, 0, 1920, 1080) && is(1280, 720, 0, 0, 1280, 720) && is(3840, 2160, 0, 0, 3840, 2160) && is(1366, 768, 0, 0, 1366, 768));
+    CHECK(is(3440, 1440, 440, 0, 2560, 1440) && is(2560, 1080, 320, 0, 1920, 1080) && is(5120, 1440, 1280, 0, 2560, 1440));  // 横長は左右が帯
+    CHECK(is(1920, 1200, 0, 60, 1920, 1080) && is(1024, 768, 0, 96, 1024, 576));                                             // 縦長は上下が帯
+    CHECK(is(0, 0, 0, 0, 0, 0));
+}
+TEST(update_versions) {
+    auto newer = [](const char* a, const char* b) { return newerThan(*parseVersion(a), *parseVersion(b)); };
+    CHECK(newer("v19", "18") && newer("18", "18-test2") && newer("18.1", "18") && newer("19-test", "18") && !newer("17", "18-test2") && !newer("18", "18") && !newer("9", "18") && !newer("18-test2", "18"));
+    for (auto bad : {"", "v", "vv1", "18beta", "18.", "18-", "12345", "-1", "1.2.3", "../18"}) CHECK(!parseVersion(bad));
+    CHECK(updatePageUrl("19") == std::string(kUpdatePage) + "/tag/v19" && updatePageUrl("19/../x") == kUpdatePage);
+    CHECK(sha256Hex("") == "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855");
+    CHECK(sha256Hex("abc") == "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad");
+    CHECK(sha256Hex("abcdbcdecdefdefgefghfghighijhijkijkljklmklmnlmnomnopnopq") == "248d6a61d20638b8e5c026930c3e6039a33ce45964ff2167f6ecedd419db06c1");
+    CHECK(sha256Hex(std::string(1000000, 'a')) == "cdc76e5c9914fb9281a1c7e284d73e67f1809a48a497200e046d39ccc7112cd0");
+}
+TEST(update_pick_release) {
+    bool ok = false;
+    auto pick = [&](const std::string& j, const char* now = "18") { return pickUpdate(j, now, &ok); };
+    auto r = pick("[" + releaseJson("v18") + "," + releaseJson("v20") + "," + releaseJson("v19") + "]");
+    CHECK(ok && r && r->version == "20" && r->url.size() > 20 && r->sha256 == std::string(64, 'a') && r->size == 1304064);
+    CHECK(!pick("[" + releaseJson("v18") + "," + releaseJson("v17") + "]") && ok);
+    CHECK(!pick("[]") && ok);
+    CHECK(pick("[" + releaseJson("v18") + "]", "18-test3") && ok);                          // 試しの版からは、同じ番号の正式な版へ
+    CHECK(!pick("[" + releaseJson("v19-test") + "," + releaseJson("latest") + "]") && ok);
+    std::string draft = releaseJson("v19");
+    draft.replace(draft.find("\"draft\":false"), 13, "\"draft\":true");
+    CHECK(!pick("[" + draft + "]") && ok);
+    // 知らせるだけで、自動では入れ替えないもの: DLL が無い・場所が違う・SHA-256 が無い
+    r = pick("[" + releaseJson("v19", "", "a.zip") + "]"); CHECK(r && r->url.empty());
+    r = pick("[" + releaseJson("v19", "", "d3d9.dll", "https://evil.example/") + "]"); CHECK(r && r->url.empty());
+    r = pick("[" + releaseJson("v19", "", "d3d9.dll", "http://github.com/agoeater/P4U2-Improvement-Mod/releases/download/") + "]"); CHECK(r && r->url.empty());
+    std::string nodigest = releaseJson("v19");
+    nodigest.replace(nodigest.find("sha256:"), 7, "md5:   ");
+    r = pick("[" + nodigest + "]"); CHECK(r && r->url.empty());
+    // こわれた返事
+    const std::string good = "[" + releaseJson("v19") + "]";
+    for (size_t n = 0; n < good.size(); n += 3) { CHECK(!pick(good.substr(0, n)) && !ok); }
+    CHECK(!pick("{\"message\":\"API rate limit exceeded\"}") && !ok);
+    CHECK(!pick(std::string(100000, '[')) && !ok);
+    CHECK(!pick(good + "x") && !ok);
+    CHECK(modDllVersion("").empty() && modDllVersion("MZ").empty() && modDllVersion("MZ" + std::string(5000, '\xff')).empty() && modDllVersion(std::string(5000, 'x')).empty());
+}
+struct MenuGame : ColorGame {  // オフラインのメインメニュー
+    MenuGame() {
+        const std::string sc = "[scene]\n";
+        ini.insert(ini.find(sc) + sc.size(), "net = $main+0x130000\nvs_ctr = $main+0x50000\ntasks = $main+0x58000\nload_task_vtable = 0x599250\nquick_scenes = 25\n");
+        m.set<int32_t>(MAIN + 0x1000, 0);
+        m.set<int32_t>(MATCH, 0); m.set<int32_t>(MATCH + 0x2D4, 0);
+        m.set<int32_t>(INFO + 0x90, 13); m.set<int32_t>(INFO + 0x94, 25); m.set<int32_t>(INFO + 0x98, 0xFFFF);
+        m.set<int32_t>(INFO + 0xBD0, 0); m.set<int32_t>(INFO + 0xBD4, 0);
+    }
+};
+TEST(update_prompt) {
+    UpdateInfo info;
+    info.version = "99"; info.url = "https://x/"; info.sha256 = std::string(64, 'a'); info.size = 5000;
+    struct Run {
+        MenuGame g;
+        std::unique_ptr<Controller> c;
+        double t = 0;
+        explicit Run(const std::string& extra = "") {
+            g.ini += extra;
+            c = std::make_unique<Controller>(makeController(g, nullptr));
+        }
+        void run(int k) { for (int i = 0; i < k; ++i, t += 1.0 / 60) c->tick(g.m, t, 1920, 1080, &g.m); }
+        void key(MenuKey k) { c->onUpdateKey(k, g.m, &g.m); }
+        std::string selected() { for (auto& r : c->updateWindow().rows) if (r.selected) return r.label; return ""; }
+        void go(const char* label) { for (int i = 0; i < 10 && selected() != label; ++i) key(MenuKey::Down); CHECK(selected() == label); }
+    };
+    {
+        Run x;
+        x.run(200);
+        CHECK(!x.c->updateOpen());
+        x.c->setUpdate(UpdateStage::Found, info);
+        x.run(1);
+        CHECK(x.c->updateOpen() && x.c->anyMenuOpen() && x.selected() == "あとで");      // 連打しても「はい」にならない
+        x.key(MenuKey::Enter);
+        CHECK(x.c->updateOpen() && x.c->takeUpdateRequest() == UpdateRequest::None);
+        x.run(60); x.key(MenuKey::Enter);
+        CHECK(!x.c->updateOpen() && x.c->takeUpdateRequest() == UpdateRequest::None);
+        x.run(200);
+        CHECK(!x.c->updateOpen());                                                        // 1 回の起動で 1 度だけ
+        // あとからツールで選べる
+        x.c->onToolAction(Action::ToggleTools, x.g.m, &x.g.m);
+        goRow(*x.c, x.g.m, "アップデート");
+        x.c->onToolKey(MenuKey::Enter, x.g.m, &x.g.m);
+        CHECK(x.c->updateOpen() && !x.c->toolsOpen());
+        x.go("アップデートする"); x.key(MenuKey::Enter);
+        CHECK(x.c->takeUpdateRequest() == UpdateRequest::Install && x.c->takeUpdateRequest() == UpdateRequest::None);
+        x.c->setUpdate(UpdateStage::Loading); x.c->setUpdatePercent(40); x.run(20);
+        bool seen = false;
+        for (auto& r : x.c->updateWindow().rows) seen |= r.value == "40%";
+        CHECK(seen);
+        x.c->setUpdate(UpdateStage::Done, info); x.run(20);
+        x.go("今すぐ再起動する"); x.key(MenuKey::Enter);
+        CHECK(x.c->consumeRestart() && !x.c->updateOpen());
+    }
+    {
+        Run x;                                       // この版は聞かない
+        x.run(200); x.c->setUpdate(UpdateStage::Found, info); x.run(60);
+        x.go("この版はもう聞かない"); x.key(MenuKey::Enter);
+        const auto ini = x.c->takeToolIni();
+        CHECK(!x.c->updateOpen() && !ini.empty() && ini.back().section == "update" && ini.back().key == "skip" && ini.back().value == "99");
+        Run y("\n[update]\nskip = 99\n");
+        y.run(200); y.c->setUpdate(UpdateStage::Found, info); y.run(100);
+        CHECK(!y.c->updateOpen());
+        info.version = "100"; y.c->setUpdate(UpdateStage::Found, info); y.run(100);
+        CHECK(y.c->updateOpen());                    // 次の版では、また聞く
+        info.version = "99";
+    }
+    {
+        Run x("\n[update]\ncheck = false\n");       // オフなら聞かない
+        x.run(200); x.c->setUpdate(UpdateStage::Found, info); x.run(100);
+        CHECK(!x.c->updateOpen());
+    }
+    auto quiet = [&](auto&& change) {
+        Run x;
+        change(x.g.m); x.run(200);
+        x.c->setUpdate(UpdateStage::Found, info); x.run(200);
+        CHECK(!x.c->updateOpen());
+        x.c->setUpdate(UpdateStage::Done, info); x.run(100);
+        CHECK(!x.c->updateOpen());
+    };
+    quiet([](FakeMemory& m) { m.set<int32_t>(FakeGame::MATCH, 7); });                    // オンラインの部屋
+    quiet([](FakeMemory& m) { m.set<int32_t>(FakeGame::MATCH + 0x2D4, 1); });            // 対戦中
+    quiet([](FakeMemory& m) { m.set<int32_t>(FakeGame::MAIN + 0x1000, 5); m.set<int32_t>(ToolGame::INFO + 0x94, 12); });  // トレーニング
+    {
+        Run x;                                       // 聞いている間にメニューを離れたら、閉じる
+        x.run(200); x.c->setUpdate(UpdateStage::Found, info); x.run(60);
+        CHECK(x.c->updateOpen());
+        x.g.m.set<int32_t>(ToolGame::INFO + 0x94, 7); x.run(1);
+        CHECK(!x.c->updateOpen());
+    }
+    for (Lang l : {Lang::En, Lang::Zh, Lang::Ko, Lang::Pt, Lang::Es}) {  // どの段階でも、訳し残しが無く、必ず閉じられる
+        LangScope s(l);
+        Run x;
+        x.run(5);
+        for (auto st : {UpdateStage::Idle, UpdateStage::Checking, UpdateStage::Latest, UpdateStage::Found, UpdateStage::Loading, UpdateStage::Done, UpdateStage::CheckFailed, UpdateStage::InstallFailed}) {
+            x.c->onToolAction(Action::ToggleTools, x.g.m, &x.g.m);
+            x.c->setUpdate(st, info); x.run(20);
+            goRow(*x.c, x.g.m, tr("アップデート"));
+            x.c->onToolKey(MenuKey::Enter, x.g.m, &x.g.m);
+            CHECK(x.c->updateOpen());
+            for (auto& line : uiText(x.c->updateWindow())) CHECK(!hasJa(line, l != Lang::Zh));
+            x.run(20); x.key(MenuKey::Backspace);
+            CHECK(!x.c->updateOpen());
+        }
     }
 }
 

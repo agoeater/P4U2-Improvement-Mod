@@ -76,6 +76,8 @@ Settings Settings::fromIni(const Ini& ini, std::vector<std::string>* w) {
     s.replay = ReplayConfig::fromIni(ini, w);
     s.color = ColorConfig::fromIni(ini, w);
     const std::string vs = ini.get("graphics", "vsync");
+    s.update.check = ini.getBool("update", "check", true);
+    s.update.skip = trim(ini.get("update", "skip"));
     s.graphics.vsync = vs == "on" ? 1 : vs == "off" ? 0 : -1;
     return s;
 }
@@ -104,13 +106,14 @@ void Controller::tick(const IMemory& mem, double now, double sw, double sh, IMem
     if (scene_.menuOpen() && !(scene_.quick() ? quickReady_ : perm_.trainingWrites)) scene_.closeMenu();
     // 場面が変わったら閉じる（対戦が始まったのに操作を取られたまま、にならないように）
     if (toolsOpen_ && (!canOpenTools() || perm_.category != toolsCat_ || online_.battle() != toolsBattle_)) closeTools();
+    tickUpdate(mem);
     tickBgmList(mem);
     ownerSide_ = 0;
     if (perm_.category == ModeCategory::Training && s_.tools.ownerSide.valid)
         if (auto a = resolve(s_.tools.ownerSide, mem)) ownerSide_ = readAs<int32_t>(mem, *a).value_or(0) == 1 ? 1 : 0;
     tickTools(mem, writer);
     tickHud(mem, writer);
-    tickShare(mem, now);
+    tickShare(mem, now, writer);
     tickColors(mem, writer);
     tickOnlineBgm(now);
     tickKeepBgm(mem);
@@ -336,6 +339,7 @@ void Controller::onMenuPad(uint32_t gameBits) {
 
 void Controller::openDummyMenu() {
     bool dummy = false;
+    updateOpen_ = false;
     scene_.hideMenu();
     closeTools();
     lastMenu_ = Menu::Dummy;
@@ -345,12 +349,14 @@ void Controller::openDummyMenu() {
 void Controller::toggleCharMenu(const IMemory& mem) {
     if (scene_.menuOpen()) { scene_.closeMenu(); return; }
     menu_.close();
+    updateOpen_ = false;
     closeTools();
     if (scene_.openMenu(mem, perm_)) lastMenu_ = Menu::Chara;
     else message_ = scene_.message();
 }
 
 void Controller::switchMenu(const IMemory& mem) {
+    if (updateOpen_) return;
     if (toolsOpen_ && (editor_.open() || padPage_ || colorPage_)) {  // 下のページからは、ツールの画面に戻る
         editor_.cancel();
         padPage_ = false;

@@ -46,6 +46,15 @@ std::vector<ScreenRect> projectBoxes(const CharSnapshot& c, int player, const Ca
     return out;
 }
 
+GameRect gameRect(int sw, int sh) {
+    GameRect r{0, 0, sw, sh};
+    if (sw <= 0 || sh <= 0) return r;
+    const int w = static_cast<int>((sh * 16LL + 4) / 9), h = static_cast<int>((sw * 9LL + 8) / 16);
+    if (sw > w + 2) { r.w = w; r.x = (sw - w) / 2; }       // 1366x768 のような端数だけの違いは、そのまま使う
+    else if (sh > h + 2) { r.h = h; r.y = (sh - h) / 2; }
+    return r;
+}
+
 std::vector<ScreenRect> clipToScreen(const std::vector<ScreenRect>& in, double w, double h) {
     std::vector<ScreenRect> out;
     for (auto r : in) {

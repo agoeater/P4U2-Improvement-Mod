@@ -9,8 +9,8 @@ namespace p4im {
 namespace {
 constexpr char kMagic[4] = {'P', '4', 'I', 'M'};
 constexpr uint8_t kVersion = 1;
-enum : uint8_t { kHello = 1, kWelcome, kLook, kPalette, kBgm };
-constexpr int kHelloTries = 5, kMaxLooks = 30, kMaxReceived = 2000, kPerTick = 16, kColorMax = 32;
+enum : uint8_t { kHello = 1, kWelcome, kLook, kPalette, kBgm, kCard };
+constexpr int kHelloTries = 5, kMaxLooks = 30, kMaxReceived = 2000, kPerTick = 16, kColorMax = 32, kMaxCards = 60;
 constexpr double kLookGap = 2, kPieceGap = 0.1;  // 対戦の通信をふさがないよう、1 KB ずつ間を空けて送る
 
 template <typename T>
@@ -40,6 +40,7 @@ void Share::handle(const std::string& b, double) {
         case kHello:  // 相手が始め直したときも来るので、もう一度全部送る
             if (n) return;
             modded_ = welcomeDue_ = lookDue_ = bgmDue_ = true;
+            card_ = cardSent_ = 0;
             break;
         case kWelcome:
             if (n || modded_) return;
@@ -70,12 +71,18 @@ void Share::handle(const std::string& b, double) {
             bgm_ = id >= 0 && id < 0x1000 ? id : -1;
             break;
         }
+        case kCard: {
+            if (n != 1) return;
+            const int v = get<uint8_t>(b, 8);
+            card_ = v <= 2 ? v : 0;
+            break;
+        }
         default: return;
     }
     if (coming_ && comingMask_ == 0) { look_ = std::move(coming_); coming_.reset(); }  // 全部そろってから使う
 }
 
-void Share::tick(double now, ShareTransport& net, uint64_t peer, const ShareLook* mine, int bgm) {
+void Share::tick(double now, ShareTransport& net, uint64_t peer, const ShareLook* mine, int bgm, int card) {
     if (peer != peer_) { reset(); peer_ = peer; }
     if (!peer) return;
     uint64_t from = 0;
@@ -92,6 +99,10 @@ void Share::tick(double now, ShareTransport& net, uint64_t peer, const ShareLook
     if (welcomeDue_ && now >= nextWelcome_) {
         nextWelcome_ = now + 1;
         welcomeDue_ = !net.send(peer_, message(kWelcome));
+    }
+    if (card != cardSent_ && cards_ < kMaxCards && now >= nextCard_) {  // 待たせないよう、ほかのものより先に送る
+        nextCard_ = now + kPieceGap;
+        if (net.send(peer_, message(kCard, std::string(1, static_cast<char>(card))))) { cardSent_ = card; ++cards_; nextCard_ = now; }
     }
     if (bgm != bgmSent_) bgmDue_ = true;
     if (bgmDue_ && now >= nextPiece_) {

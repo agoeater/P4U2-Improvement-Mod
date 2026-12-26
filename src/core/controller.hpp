@@ -28,6 +28,7 @@
 #include "recording.hpp"
 #include "scene_control.hpp"
 #include "share.hpp"
+#include "update.hpp"
 #include "state_save.hpp"
 
 namespace p4im {
@@ -97,6 +98,7 @@ struct Settings {
     ReplayConfig replay;           // リプレイの巻き戻し・途中からの操作
     ColorConfig color;             // カラー編集
     GraphicsConfig graphics;       // 垂直同期など
+    UpdateConfig update;           // 新しい版の確認
 
     static Settings fromIni(const Ini& ini, std::vector<std::string>* warnings);
 };
@@ -149,7 +151,7 @@ public:
 
     // ---- ツール（controller_tools.cpp）
     bool toolsOpen() const { return toolsOpen_; }
-    bool anyMenuOpen() const { return toolsOpen_ || menu_.open() || scene_.menuOpen(); }
+    bool anyMenuOpen() const { return updateOpen_ || toolsOpen_ || menu_.open() || scene_.menuOpen(); }
     void onToolKey(MenuKey k, const IMemory& mem, IMemoryWriter* writer);
     UiWindow toolsWindow() const;
     // 毎フレーム、ゲームの入力のビットを渡す（割り当てた組み合わせを見張る。メニュー中は入力の読み取りに使う）
@@ -193,9 +195,20 @@ public:
     bool bgmAllowed() const { return perm_.sound || (perm_.cosmeticOnline && online_.battle()); }
     // 取り込んだ曲
     MusicFiles& music() { return music_; }
-    bool consumeMusicFolder() { const bool r = musicFolder_; musicFolder_ = false; return r; }
+    bool consumeMusicPick() { const bool r = musicPick_; musicPick_ = false; return r; }
+    void musicAdded(const IMemory& mem, const std::vector<std::string>& names, bool failed);  // 選ばれた曲を写し終わった。1 曲目を選んで鳴らす
     void bgmFailed();                       // 曲を鳴らせなかった（オンラインでは少し待ってやり直す）
     bool consumeRestart() { const bool r = restart_; restart_ = false; return r; }
+
+    // 新しい版のお知らせ（controller_update.cpp）。通信と入れ替えは win/updater.cpp
+    bool updateOpen() const { return updateOpen_; }
+    UiWindow updateWindow() const;
+    void onUpdateKey(MenuKey k, const IMemory& mem, IMemoryWriter* writer);
+    void setUpdate(UpdateStage stage, const UpdateInfo& info = {});
+    void setUpdatePercent(int p) { update_.percent = p; }
+    const UpdateState& updateState() const { return update_; }
+    void keepUpdate(const UpdateState& u) { update_ = u; }  // 設定を読み直しても、確認の結果は残す
+    UpdateRequest takeUpdateRequest() { const auto r = updateRequest_; updateRequest_ = UpdateRequest::None; return r; }
 
     void onAction(Action a);
 
@@ -246,6 +259,18 @@ private:
     Menu lastMenu_ = Menu::Chara;
     bool canOpenDummyMenu() const { return s_.dummy.configured() && perm_.overlay; }
     bool canOpenTools() const { return s_.tools.enabled; }  // 画面はどこでも開ける。中身は、今使えるものだけ出す
+    // 新しい版のお知らせ
+    enum class Up { None, Check, Install, Page, Restart, Close, Skip, Auto };
+    struct UpdateRow { Up id; UiRow row; };
+    std::vector<UpdateRow> updateRows() const;
+    void openUpdate(bool asked);  // asked = mod のほうから聞く
+    void tickUpdate(const IMemory& mem);
+    void requestRestart(const IMemory& mem, IMemoryWriter* writer);
+    UpdateState update_;
+    UpdateRequest updateRequest_ = UpdateRequest::None;
+    bool updateOpen_ = false, updateAsk_ = false, atMenu_ = false;
+    int updateRow_ = 0, updateGuard_ = 0, menuTicks_ = 0;
+
     void openDummyMenu();
     void openTools(const IMemory& mem);
     void closeTools();
@@ -255,7 +280,7 @@ private:
         None, Pause, Step, StateSlot, StateSave, StateLoad, RecSlot, RecSave, RecFile, RecLoad, RecMirror, RecEdit,
         ShowHit, ShowMeter, ShowDamage, ShowInput,
         ReplaySeek, ReplaySide, ReplayTake, ReplayRetry, Bgm, Hud, ColorPage, Vsync,
-        ColorTarget, ColorChara, ColorNo, ColorBody, ColorFile, ColorPartRow, ColorOne, ColorHue, ColorSat, ColorVal, ColorPartReset, ColorReset, ColorSave, ColorUse, ColorOnline, ShareMode, OnlineBgm, MusicFolder, PadSwap, PadPage, Language, Restart, Pad0, Pad1, Pad2, Pad3, PadBack,
+        ColorTarget, ColorChara, ColorNo, ColorBody, ColorFile, ColorPartRow, ColorOne, ColorHue, ColorSat, ColorVal, ColorPartReset, ColorReset, ColorSave, ColorUse, ColorOnline, ShareMode, CardSkip, OnlineBgm, MusicAdd, PadSwap, PadPage, Language, Update, Restart, Pad0, Pad1, Pad2, Pad3, PadBack,
     };
     struct ToolRow { Tool id; UiRow row; };
     std::vector<ToolRow> toolRows() const;
@@ -323,12 +348,13 @@ private:
     ColorBook book_;
     ShareTransport* shareNet_ = nullptr;
     Share share_;
-    bool shareOk_ = false;
+    bool shareOk_ = false, cardReady_ = false;  // cardReady_ = この試合の対戦カードで、読み込みが終わった
     int shareTick_ = 0, fightFrames_ = 0, bgmWant_ = -1, bgmPlayed_ = -1;
     double bgmSince_ = 0;
     std::optional<int64_t> fightCounter_;
     MusicFiles music_;
-    bool musicFolder_ = false;
+    bool musicPick_ = false;
+    void playBgmPick(const IMemory& mem);
     int bgmTries_ = 0;
     int keepBgm_ = -1, keepBase_ = -1, keepFrames_ = 0, keepGone_ = 0;  // トレーニングで鳴らしている取り込んだ曲（読み直しのあとに鳴らし直す）
     bool keepDue_ = false;
@@ -337,7 +363,7 @@ private:
     int onlineSong() const;                 // 選んでいる曲（-1 = ゲームのまま）
     void tickKeepBgm(const IMemory& mem);
     std::optional<ShareLook> myLook_;
-    void tickShare(const IMemory& mem, double now);
+    void tickShare(const IMemory& mem, double now, IMemoryWriter* writer);
     void tickOnlineBgm(double now);
     ShareLook lookOf(const IMemory& mem, int side) const;
     const ShareLook* peerLook(const ColorPlace& p, int side) const;  // その側に付ける、相手から届いたカラー

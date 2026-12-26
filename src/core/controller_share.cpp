@@ -1,4 +1,5 @@
 // 同じ mod を入れている相手との、カラーと曲の共有（オンラインの対戦中だけ）と、オンラインで鳴らす曲。
+// 2 人ともオンにしているときの、対戦カードのスキップも（相手との約束が要るので、ここで決める）。
 #include <algorithm>
 
 #include "controller.hpp"
@@ -12,7 +13,7 @@ constexpr double kSettle = 1;        // 選ぶ手が止まってから替える�
 }
 
 const ShareLook* Controller::peerLook(const ColorPlace& p, int side) const {
-    if (!shareOk_ || perm_.cosmetic || side == online_.link().side) return nullptr;
+    if (!shareOk_ || s_.online.share == OnlineConfig::ShareMode::Off || perm_.cosmetic || side == online_.link().side) return nullptr;
     const auto* l = share_.peerLook();
     if (!l || l->chara != p.chara) return nullptr;
     // ペルソナの色の番号は体と別に選べるので、体の番号だけを照らし合わせる
@@ -32,8 +33,9 @@ ShareLook Controller::lookOf(const IMemory& mem, int side) const {
     return l;
 }
 
-void Controller::tickShare(const IMemory& mem, double now) {
-    const bool want = s_.online.share != OnlineConfig::ShareMode::Off && shareNet_ && s_.tools.enabled;
+void Controller::tickShare(const IMemory& mem, double now, IMemoryWriter* writer) {
+    const bool looks = s_.online.share != OnlineConfig::ShareMode::Off;
+    const bool want = (looks || s_.online.cardSkip) && shareNet_ && s_.tools.enabled;
     online_.wantLink(want);
     const auto& link = online_.link();
     // 札から読んだ自分の番号が Steam の言う自分の番号と同じときだけ。違えば、読んでいる場所が正しくない
@@ -42,14 +44,21 @@ void Controller::tickShare(const IMemory& mem, double now) {
         share_.reset();
         myLook_.reset();
         shareTick_ = 0;
+        cardReady_ = false;
         return;
     }
     if (++shareTick_ % 30 == 0) {
         myLook_ = lookOf(mem, link.side);
         if (myLook_->chara < 0) myLook_.reset();
     }
-    share_.tick(now, *shareNet_, link.other, myLook_ && colorsAllowed() ? &*myLook_ : nullptr,
-                s_.online.share == OnlineConfig::ShareMode::All ? s_.online.bgm : -1);
+    // 対戦カード。自分の読み込みが終わったことを伝え、相手も終わっていたら自分の画面のカードを終える。
+    // 相手も同じことをするので、ほぼ同時に抜ける。合図が届かなければ、ふつうに最後まで見る（先に抜けた側は試合の始めで待つだけ）
+    const bool card = s_.online.cardSkip && writer && online_.duel();
+    const bool ready = card && scene_.onlineCardReady(mem);
+    cardReady_ = card && (ready || (cardReady_ && !scene_.onlineCardOver(mem)));
+    share_.tick(now, *shareNet_, link.other, looks && myLook_ && colorsAllowed() ? &*myLook_ : nullptr,
+                s_.online.share == OnlineConfig::ShareMode::All ? s_.online.bgm : -1, !card ? 0 : cardReady_ ? 2 : 1);
+    if (ready && share_.cardSent() == 2 && share_.peerCard() == 2) scene_.endOnlineCard(mem, *writer);
 }
 
 void Controller::tickOnlineBgm(double now) {

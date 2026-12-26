@@ -13,12 +13,14 @@
 
 #include "../core/controller.hpp"
 #include "input.hpp"
+#include "music_picker.hpp"
 #include "jukebox.hpp"
 #include "log.hpp"
 #include "memory.hpp"
 #include "overlay.hpp"
 #include "pad.hpp"
 #include "restart.hpp"
+#include "updater.hpp"
 #include "ui.hpp"
 #include "../core/defaults.hpp"
 #include "../core/i18n.hpp"
@@ -66,7 +68,7 @@ struct Mod::Impl {
     bool ignoreGamePad = false;  // XInput のパッドはゲーム側の入力にも出るので、二重に数えない
     bool gamePadTried = false, threadLogged = false;
     int padRepeat = 0;
-    int skippedLogged = 0;
+    int skippedLogged = 0, onlineSkipLogged = 0;
     std::string sceneMsg;
     float uiScale = 1.0f;
     UiTheme theme;
@@ -78,12 +80,15 @@ struct Mod::Impl {
     PreviewBuilder previewMaker;
     bool blocked = false;       // ゲームの版が違うので、何もしない（はじめに知らせだけ出す）
     int menuShown = 0;
+    Updater updater;            // 新しい版の確認と入れ替え
+    bool updateTried = false;
     std::vector<std::pair<std::string, std::string>> dummyVals;  // まだ保存していないダミーの設定
     double dummyValsAt = 0;
     double lastDraw = 0;
     std::map<int, std::string> keyNames;
     std::vector<int> ownKeys;   // mod の機能に使うキー（VK_*。位置合わせのキーは除く）
     Jukebox jukebox;
+    MusicPicker picker;         // 曲を選ぶ画面（開いている間、mod のキーとパッドは止める）
     std::string colorText;      // p4u2im_colors.ini の中身
     double colorAt = 0;         // 色を最後に変えたとき
     bool colorPending = false;
@@ -121,7 +126,9 @@ struct Mod::Impl {
         for (auto& w : warn) Log::line(trf("設定の警告: {0}", w));
         blocked = !isKnownGame() && !ini.getBool("general", "any_version", false);  // any_version は、新しい版の場所を調べる人のためのもの
         if (blocked) Log::line(tr("ゲームの版が想定と違うので、この mod は何もしません。新しい版の mod を待ってください"));
+        const UpdateState keep = ctl ? ctl->updateState() : UpdateState{};
         ctl = std::make_unique<Controller>(settings, layout);
+        ctl->keepUpdate(keep);
         ctl->setRecordDir(std::filesystem::path(dir) / L"p4u2im_rec");
         bool hasColors = false;
         colorText = readFileUtf8(dir + L"\\p4u2im_colors.ini", &hasColors);
@@ -139,7 +146,7 @@ struct Mod::Impl {
         colorPending = false;
         bool hasLog = false;
         ctl->online().loadLog(readFileUtf8(dir + L"\\p4u2im_rank.csv", &hasLog));
-        skippedLogged = 0;
+        skippedLogged = onlineSkipLogged = 0;
         sceneMsg.clear();
 
         keys.clear();
@@ -200,7 +207,8 @@ struct Mod::Impl {
     }
 
     void menuKey(MenuKey k) {
-        if (ctl->toolsOpen()) ctl->onToolKey(k, mem, &writer);
+        if (ctl->updateOpen()) ctl->onUpdateKey(k, mem, &writer);
+        else if (ctl->toolsOpen()) ctl->onToolKey(k, mem, &writer);
         else if (ctl->scene().menuOpen()) ctl->onCharKey(k, mem, &writer);
         else ctl->onMenuKey(k);
     }
@@ -222,6 +230,7 @@ struct Mod::Impl {
             padRepeat = 0;
         }
         padPrev = b;
+        if (picker.open()) return;
         if (edge & kSkip) ctl->setPressed(true);
         const uint32_t bits = g | xinputToGameBits(padButtons());
         const bool capture = ctl->capturing();
@@ -242,13 +251,49 @@ struct Mod::Impl {
         }
     }
 
+    // 新しい版の確認。起動して少したってから 1 回と、ツールで頼まれたとき。入れ替えは、画面で選ばれたときだけ
+    void tickUpdate() {
+        if (!updateTried && now() > 5) {
+            updateTried = true;
+            if (ctl->settings().update.check) startCheck();
+        }
+        switch (ctl->takeUpdateRequest()) {
+            case UpdateRequest::Check: startCheck(); break;
+            case UpdateRequest::Install:
+                if (updater.busy()) break;
+                updater.install(ctl->updateState().info, ownModulePath());
+                ctl->setUpdate(UpdateStage::Loading);
+                break;
+            case UpdateRequest::Page: openBrowser(updatePageUrl(ctl->updateState().info.version)); break;
+            case UpdateRequest::None: break;
+        }
+        if (ctl->updateState().stage == UpdateStage::Loading) ctl->setUpdatePercent(updater.percent());
+        const auto e = updater.take();
+        if (!e) return;
+        ctl->setUpdate(e->stage, e->info);
+        switch (e->stage) {
+            case UpdateStage::Latest: Log::line(tr("アップデート: 今の版が最新です")); break;
+            case UpdateStage::Found: Log::line(trf("アップデート: 新しい版 {0} が出ています", "v" + e->info.version)); break;
+            case UpdateStage::Done: Log::line(trf("アップデート: {0} に入れ替えました。前の版は p4u2im_old.dll に残してあります", "v" + e->info.version)); break;
+            case UpdateStage::CheckFailed: Log::line(trf("アップデート: 確認できませんでした: {0}", e->log)); break;
+            case UpdateStage::InstallFailed: Log::line(trf("アップデート: 入れ替えられませんでした: {0}", e->log)); break;
+            default: break;
+        }
+    }
+    void startCheck() {
+        if (updater.busy()) return;
+        updater.check(P4IM_VERSION);
+        ctl->setUpdate(UpdateStage::Checking);
+    }
+
     void afterTick() {
+        tickUpdate();
         SYSTEMTIME t;
         GetLocalTime(&t);
         char stamp[32];
         sprintf_s(stamp, "%04u-%02u-%02u %02u:%02u:%02u", t.wYear, t.wMonth, t.wDay, t.wHour, t.wMinute, t.wSecond);
         ctl->online().setClock(stamp);  // 次の tick で付ける日時
-        setPadBlocked(ctl->anyMenuOpen() || ctl->replayTaking());  // リプレイの操作中は、再生の操作（早送りなど）が動かないようにする
+        setPadBlocked(ctl->anyMenuOpen() || picker.open() || ctl->replayTaking());  // リプレイの操作中は、再生の操作（早送りなど）が動かないようにする
         // ツールはどこでも開けるので、mod のキーはゲームに渡さない（標準の設定では TAB が START と重なっている）
         const bool own = ctl->settings().tools.enabled;
         setReservedKeys(own ? ownKeys : std::vector<int>{});
@@ -266,11 +311,8 @@ struct Mod::Impl {
             Log::line(tr("メニューの絵を作れませんでした。絵なしで続けます"));
         if (ctl->colorsChanged()) { ctl->colorsSaved(); colorPending = true; colorAt = now(); }
         if (colorPending && (!ctl->toolsOpen() || now() - colorAt > 0.5)) flushColors();
-        if (ctl->consumeMusicFolder()) {
-            const std::wstring folder = dir + L"\\p4u2im_music";
-            CreateDirectoryW(folder.c_str(), nullptr);
-            ShellExecuteW(nullptr, L"open", folder.c_str(), nullptr, nullptr, SW_SHOWNORMAL);
-        }
+        if (ctl->consumeMusicPick()) picker.start(std::filesystem::path(dir) / L"p4u2im_music", widen(tr("曲を追加")), widen(tr("曲")));
+        if (const auto got = picker.take()) ctl->musicAdded(mem, got->names, got->failed);
         if (ctl->consumeRestart()) {
             flushDummy();
             flushColors();
@@ -283,6 +325,10 @@ struct Mod::Impl {
         if (ctl->scene().skipped() != skippedLogged) {
             skippedLogged = ctl->scene().skipped();
             Log::line(tr("対戦カードを飛ばしました"));
+        }
+        if (ctl->scene().onlineSkipped() != onlineSkipLogged) {
+            onlineSkipLogged = ctl->scene().onlineSkipped();
+            Log::line(tr("オンラインの対戦カードを飛ばしました（相手も同じ設定です）"));
         }
         if (ctl->scene().message() != sceneMsg) {
             sceneMsg = ctl->scene().message();
@@ -419,6 +465,11 @@ struct Mod::Impl {
         n.tone = UiRow::Tone::Warn;
         n.label = tr("ゲームの版が想定と違うので、この mod は何もしません。新しい版の mod を待ってください");
         win.rows.push_back(n);
+        if (ctl->updateState().stage == UpdateStage::Found) {
+            n.tone = UiRow::Tone::Accent;
+            n.label = trf("新しい版 {0} が出ています。公開ページ（GitHub）から入れてください", "v" + ctl->updateState().info.version);
+            win.rows.push_back(n);
+        }
         const float s = uiScale * static_cast<float>(h) / 1080.f;
         drawPanel(overlay, win, 10 * s, 10 * s, s, theme);
     }
@@ -467,10 +518,10 @@ struct Mod::Impl {
         const double t = now();
         const float dt = static_cast<float>(std::clamp(t - lastDraw, 0.0, 0.1));
         lastDraw = t;
-        const int open = ctl->scene().menuOpen() ? 1 : ctl->menuOpen() ? 2 : ctl->toolsOpen() ? 3 : 0;
+        const int open = ctl->updateOpen() ? 4 : ctl->scene().menuOpen() ? 1 : ctl->menuOpen() ? 2 : ctl->toolsOpen() ? 3 : 0;
         if (open != menuShown) { anim.reset(); menuShown = open; }
         if (!open) return;
-        auto win = open == 1 ? ctl->scene().menuWindow() : open == 2 ? ctl->menuWindow() : ctl->toolsWindow();
+        auto win = open == 4 ? ctl->updateWindow() : open == 1 ? ctl->scene().menuWindow() : open == 2 ? ctl->menuWindow() : ctl->toolsWindow();
         const bool pic = win.preview.chara >= 0;
         if (pic && !previewTried) {
             bool ok = false;
@@ -548,11 +599,13 @@ void Mod::onPresent(IDirect3DDevice9* dev) {
     if (d.blocked) {
         int bw = 0, bh = 0;
         d.overlay.setLang(lang());
+        d.tickUpdate();
         if (d.now() <= 60 && d.overlay.begin(&bw, &bh)) { d.drawBlocked(bh); d.overlay.end(); }
         return;
     }
 
     for (int id : d.keys.poll()) {
+        if (d.picker.open()) continue;  // 選ぶ画面で打った文字で動かさない（押している印だけ進める）
         if (id == kReload) {
             d.ctl->releaseDummy(d.mem, &d.writer);
             d.ctl->releasePause(d.mem, &d.writer);
@@ -594,7 +647,7 @@ void Mod::onPresent(IDirect3DDevice9* dev) {
             Log::line(same ? tr("試合の更新と描画は同じスレッドです") : tr("試合の更新と描画のスレッドが違うので、セーブステートは使いません"));
         }
     }
-    d.ctl->holdStep(d.keys.held(static_cast<int>(Action::StepFrame)));
+    d.ctl->holdStep(!d.picker.open() && d.keys.held(static_cast<int>(Action::StepFrame)));
     d.pollPad();
 
     d.overlay.setLang(lang());

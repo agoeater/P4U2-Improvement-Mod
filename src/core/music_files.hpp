@@ -27,6 +27,10 @@ private:
     std::vector<int> ids_;
 };
 
+const std::vector<std::string>& musicTypes();        // 読める拡張子（".mp3" など）
+// 選ばれた曲を dir に写し、dir からの道すじを返す（だめなら空）。同じ中身がもうあれば写さず、名前だけ同じなら「名前 (2)」にする
+std::string importMusic(const std::filesystem::path& src, const std::filesystem::path& dir);
+
 // 設定ファイルに書けない文字（; # % " など）を %XX にする・戻す
 std::string escapeName(const std::string& s);
 std::string unescapeName(const std::string& s);

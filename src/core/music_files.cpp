@@ -4,6 +4,8 @@
 #include <cctype>
 #include <cstdlib>
 #include <cstring>
+#include <fstream>
+#include <iterator>
 
 #include "config.hpp"
 
@@ -13,8 +15,59 @@ namespace fs = std::filesystem;
 
 namespace {
 constexpr size_t kMaxFiles = 2000;
-constexpr const char* kTypes[] = {".mp3", ".m4a", ".aac", ".wav", ".wma", ".flac"};  // Windows が標準で読めるもの
+
+bool isMusicName(const fs::path& p) {
+    const std::string ext = lower(p.extension().u8string());
+    const auto& t = musicTypes();
+    return std::find(t.begin(), t.end(), ext) != t.end();
+}
+
+bool sameContent(const fs::path& a, const fs::path& b) {
+    std::error_code ea, eb;
+    const auto na = fs::file_size(a, ea), nb = fs::file_size(b, eb);
+    if (ea || eb || na != nb) return false;
+    std::ifstream x(a, std::ios::binary), y(b, std::ios::binary);
+    std::vector<char> p(1 << 16), q(1 << 16);
+    while (x && y) {
+        x.read(p.data(), static_cast<std::streamsize>(p.size()));
+        y.read(q.data(), static_cast<std::streamsize>(q.size()));
+        if (x.gcount() != y.gcount() || std::memcmp(p.data(), q.data(), static_cast<size_t>(x.gcount()))) return false;
+    }
+    return x.eof() && y.eof();
+}
 }  // namespace
+
+const std::vector<std::string>& musicTypes() {
+    static const std::vector<std::string> t = {".mp3", ".m4a", ".aac", ".wav", ".wma", ".flac"};  // Windows が標準で読めるもの
+    return t;
+}
+
+std::string importMusic(const fs::path& src, const fs::path& dir) {
+    try {
+        std::error_code ec;
+        if (!isMusicName(src) || !fs::is_regular_file(src, ec)) return "";
+        fs::create_directories(dir, ec);
+        const fs::path in = fs::weakly_canonical(src).lexically_relative(fs::weakly_canonical(dir));
+        if (!in.empty() && *in.begin() != "..") return in.generic_u8string();  // もう曲のフォルダの中にある
+        for (int n = 1; n < 100; ++n) {
+            fs::path name = src.filename();
+            if (n > 1) { name = src.stem(); name += " (" + std::to_string(n) + ")"; name += src.extension(); }
+            const fs::path to = dir / name;
+            if (fs::exists(to, ec)) {
+                if (sameContent(src, to)) return name.u8string();
+                continue;
+            }
+            fs::path part = to;
+            part += ".part";  // 写し終わるまでは、一覧に出ない名前にする
+            if (!fs::copy_file(src, part, fs::copy_options::overwrite_existing, ec) || ec) { fs::remove(part, ec); return ""; }
+            fs::rename(part, to, ec);
+            if (ec) { fs::remove(part, ec); return ""; }
+            return name.u8string();
+        }
+    } catch (const std::exception&) {  // 名前が文字として読めないファイルなど
+    }
+    return "";
+}
 
 void MusicFiles::refresh() {
     ids_.clear();
@@ -25,8 +78,7 @@ void MusicFiles::refresh() {
         try {
             std::error_code e2;
             if (it.depth() > 3) { it.disable_recursion_pending(); continue; }
-            const std::string ext = lower(it->path().extension().u8string());
-            if (std::find(std::begin(kTypes), std::end(kTypes), ext) == std::end(kTypes) || !it->is_regular_file(e2)) continue;
+            if (!isMusicName(it->path()) || !it->is_regular_file(e2)) continue;
             now.push_back(it->path().lexically_relative(dir_).generic_u8string());
         } catch (const std::exception&) {  // 名前が文字として読めないファイル
         }

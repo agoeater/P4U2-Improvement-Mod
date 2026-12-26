@@ -26,12 +26,13 @@ game folder. It draws extra information and menus on top of the game.
 | Pause and frame step, save states (4), saving and editing dummy recordings | Training (pause and frame step also in replays) |
 | Rewind a replay and take control from any point | Offline replays |
 | Skip the versus screen with a button | Offline |
-| Jukebox: change the music, or play your own files | Offline modes and menus; "Match music" for online matches |
+| Skip the versus screen automatically, when both players have the mod and turned this on | Two-player Player Match rooms (off by default) |
+| Jukebox: change the music, or add your own files | Offline modes and menus; "Match music" for online matches |
 | Custom palettes: edit colors in-game, export and load `.p4pl` files | Offline modes and online matches |
 | History of your online grade, network color and PSR, plus ping and rollback | Online and menus |
 
 Hitboxes, frame data and everything that affects a match are **turned off online**. Online, the mod only changes the
-colors you see and the music you hear. With an opponent who has the same mod, it also exchanges colors and the chosen
+colors you see and the music you hear, plus the length of the versus screen if both players turned that on. With an opponent who has the same mod, it also exchanges colors and the chosen
 in-game song. You can turn that off (`TAB` > "Sharing").
 
 The menus are available in English, Japanese, Simplified Chinese, Korean, Portuguese and Spanish.
@@ -42,6 +43,10 @@ The menus are available in English, Japanese, Simplified Chinese, Korean, Portug
 2. Run `install.bat`. It finds the game folder and copies `d3d9.dll` into it.
    You can also do it by hand: put `d3d9.dll` next to `P4U2.exe`.
 3. Start the game. If an info panel appears at the top left, it works. Press `TAB` for the tools.
+
+**Updates:** from v18 on, the mod looks up the newest version on GitHub when the game starts, and asks in the main menu
+whether to update. It downloads and replaces the file only if you choose "Update". You can turn the check off with
+`TAB` > "Update" > "Check at startup". If you have v17 or older, install v18 by hand once.
 
 To remove it, run `uninstall.bat` or delete `d3d9.dll`. No original game file is changed.
 
@@ -83,9 +88,11 @@ prove that everything works in the real game. These parts still need testing the
 
 - Loading and exporting palettes, and showing them in online matches
 - Exchanging colors and songs between two players
-- Playing your own music files
 - Restarting the game from the menu
 - Starting training from the main menu as 2P (starting as 1P has been tested)
+- Skipping the versus screen in a match between two players with the mod
+- Drawing on ultrawide (21:9) and 16:10 monitors: tested only with generated pictures
+- Updating from inside the game: tested only against a local copy of the release page
 
 The addresses are for Steam build ID 9549348. On any other version the mod shows a message and turns itself off.
 
@@ -95,8 +102,8 @@ Bug reports are very welcome. Please include `p4u2im.log` from the game folder.
 
 | Path | Contents |
 |---|---|
-| `src/core/` | Logic that does not depend on Windows: safety gate, hitboxes, frame data, dummy, palettes, sharing format |
-| `src/win/` | The `d3d9.dll` proxy, hooks, drawing, input, music, Steam messages |
+| `src/core/` | Logic that does not depend on Windows: safety gate, hitboxes, frame data, dummy, palettes, sharing format, update check |
+| `src/win/` | The `d3d9.dll` proxy, hooks, drawing, input, music, Steam messages, update download |
 | `tests/` | Automated tests |
 | `tools/` | Packaging script, preview tools, and a read-only script used to find addresses |
 | `release/` | The installer scripts and the readme files that go in the zip |

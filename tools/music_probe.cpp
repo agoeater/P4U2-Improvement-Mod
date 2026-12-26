@@ -1,5 +1,6 @@
 // 曲の取り込みを、ゲームを起動せずに確かめる。
 //   music_probe pack <曲> <出力.pac>       取り込みと同じ読み方・組み立て方で .pac を作る
+//   music_probe pick <写す先> <曲 か cancel>  「曲を追加」の画面を出し、自動で選んで（取り消して）写す
 //   music_probe encode <元.wav> <出力>     確かめ用の曲を作る（.mp3 / .m4a / .wma / .flac）
 #include <windows.h>
 #include <mfapi.h>
@@ -13,6 +14,7 @@
 
 #include "../src/core/bgm_pack.hpp"
 #include "../src/win/music_decode.hpp"
+#include "../src/win/music_picker.hpp"
 
 using namespace p4im;
 
@@ -67,9 +69,48 @@ static int encode(const wchar_t* in, const wchar_t* out) {
     return 0;
 }
 
+static BOOL CALLBACK findDialog(HWND h, LPARAM out) {
+    DWORD pid = 0;
+    wchar_t cls[32] = L"";
+    GetWindowThreadProcessId(h, &pid);
+    GetClassNameW(h, cls, 32);
+    if (pid != GetCurrentProcessId() || !IsWindowVisible(h) || std::wstring(cls) != L"#32770") return TRUE;
+    *reinterpret_cast<HWND*>(out) = h;
+    return FALSE;
+}
+
+static int pick(const wchar_t* dir, const std::wstring& file) {
+    wchar_t before[MAX_PATH], after[MAX_PATH];
+    GetCurrentDirectoryW(MAX_PATH, before);
+    win::MusicPicker p;
+    p.start(dir, L"probe", L"music");
+    HWND d = nullptr;
+    for (int i = 0; i < 100 && !d; ++i) { Sleep(100); EnumWindows(&findDialog, reinterpret_cast<LPARAM>(&d)); }
+    if (!d) return fail("dialog");
+    Sleep(1500);
+    std::printf("topmost %d\n", (GetWindowLongW(d, GWL_EXSTYLE) & WS_EX_TOPMOST) != 0);
+    if (file != L"cancel") {
+        HWND edit = GetDlgItem(d, 0x47C);  // ファイル名の欄
+        if (!edit) return fail("edit");
+        SendMessageW(edit, WM_SETTEXT, 0, reinterpret_cast<LPARAM>(file.c_str()));
+    }
+    PostMessageW(d, WM_COMMAND, file == L"cancel" ? IDCANCEL : IDOK, 0);
+    for (int i = 0; i < 100; ++i) {
+        Sleep(100);
+        if (const auto r = p.take()) {
+            GetCurrentDirectoryW(MAX_PATH, after);
+            std::printf("failed %d, names %zu, cwd %s, open %d\n", r->failed, r->names.size(), std::wstring(before) == after ? "same" : "CHANGED", p.open());
+            for (auto& n : r->names) std::printf("  %s\n", n.c_str());
+            return 0;
+        }
+    }
+    return fail("result");
+}
+
 int wmain(int argc, wchar_t** argv) {
     if (argc < 4) return fail("usage");
     if (std::wstring(argv[1]) == L"encode") { (void)CoInitializeEx(nullptr, COINIT_MULTITHREADED); return encode(argv[2], argv[3]); }
+    if (std::wstring(argv[1]) == L"pick") return pick(argv[2], argv[3]);
     const auto t0 = std::chrono::steady_clock::now();
     auto* buf = static_cast<uint8_t*>(VirtualAlloc(nullptr, 0x10000000, MEM_RESERVE, PAGE_READWRITE));
     VirtualAlloc(buf, 0x10000, MEM_COMMIT, PAGE_READWRITE);

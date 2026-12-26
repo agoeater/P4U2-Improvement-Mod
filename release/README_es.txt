@@ -1,4 +1,4 @@
-﻿P4U2 Improvement Mod  v17
+﻿P4U2 Improvement Mod  v18
 Para la versión de Steam de Persona 4 Arena Ultimax (no oficial)
 
 == Lee esto primero ==
@@ -13,6 +13,10 @@ Para la versión de Steam de Persona 4 Arena Ultimax (no oficial)
 2. Haz doble clic en install.bat. Encuentra la carpeta del juego por sí solo.
 3. Inicia el juego. Si aparece un panel arriba a la izquierda, funciona.
 Para actualizar, ejecuta el install.bat de la versión nueva (se conservan tus ajustes y paletas).
+Desde la v18, el mod pregunta en el menú principal si quieres actualizar cuando sale una versión nueva. Solo si eliges
+"Actualizar" descarga d3d9.dll de la página de GitHub y reemplaza el archivo (comprueba que sea igual al publicado; la
+versión anterior queda en p4u2im_old.dll). Para ello consulta el número de versión en GitHub en cada inicio. Solo envía
+una petición web normal, nunca tus ajustes ni registros. Para desactivarlo: TAB > "Actualización" > "Comprobar al iniciar".
 Para quitarlo, ejecuta uninstall.bat. Te pregunta si quieres borrar también los ajustes y registros.
 A mano: pon d3d9.dll junto a P4U2.exe. Para quitarlo, bórrala.
 
@@ -60,18 +64,26 @@ Las imágenes del menú HOME se crean con los archivos de tu propio juego la pri
   ven en línea (solo en tu pantalla; "En línea" en la misma pantalla lo desactiva).
 
 == Tu propia música ==
-- TAB > "Añadir música" abre la carpeta p4u2im_music. Pon ahí archivos .mp3, .m4a, .aac, .wav, .wma o .flac.
-- Vuelve a abrir TAB: salen después de las canciones del juego en "Música". Para combates en línea, usa "Música online".
+- TAB > "Añadir música" abre una ventana para elegir los archivos (.mp3, .m4a, .aac, .wav, .wma o .flac, varios a la vez).
+- Se copian a la carpeta p4u2im_music y salen después de las canciones del juego en "Música". Donde se puede cambiar la
+  música, empieza a sonar enseguida. También puedes poner archivos en esa carpeta y volver a abrir TAB. Para quitarlos,
+  bórralos de ahí.
+- Para combates en línea, usa "Música online".
 - Hasta 20 minutos por canción. El volumen se ajusta al de la música del juego, se repiten desde el principio y les
   afecta el volumen de BGM del juego.
 - Solo las oyes tú. Al rival no se le envía ni el archivo ni el nombre.
 
 == En línea ==
-En los combates en línea, el mod solo cambia los colores que ves y la música que oyes. No toca el combate.
+En los combates en línea, el mod solo cambia los colores que ves y la música que oyes (y la duración de la pantalla versus, si
+activas esa opción abajo). No toca el combate.
 - Compartir: con un rival que tiene el mismo mod, se intercambian los colores y la "Música online" elegida en TAB. Si ambos
   eligieron, suena la del jugador 1. Las canciones que no tienes no suenan. En TAB puedes dejar solo colores o apagarlo.
 - Para ello, el mod envía al rival un único mensaje corto que dice que usas el mod. Su ID de Steam solo sirve de dirección;
-  los nombres e ID nunca se muestran ni se guardan. Si lo apagas, no se envía nada.
+  los nombres e ID nunca se muestran ni se guardan. Con "Compartir" en No y "Pantalla versus" en Mostrar,
+  no se envía nada.
+- Pantalla versus (apagado por defecto, experimental): elige Saltar en TAB para saltarla automáticamente. Solo funciona en
+  combates de jugadores con solo dos personas en la sala, cuando el rival también usa la v18 o posterior en Saltar. Los dos
+  avanzan a la vez cuando ambos terminan de cargar.
 No hay garantía oficial de que se permita jugar en línea con un mod instalado. Si tienes dudas, quítalo antes.
 Durante el combate, F4 alterna: oculta el gráfico de abajo a la derecha > oculta todo > muestra todo.
 

@@ -21,7 +21,8 @@ public:
     void setDevice(IDirect3DDevice9* dev);  // デバイスが替わったら呼ぶ（古いものは手放すだけ）
     void setLang(Lang l);                   // 言語に合った文字の形にする（描き始める前に呼ぶ）
     void lost();                            // Reset の前。DEFAULT プールのものを解放
-    bool begin(int* outW, int* outH);       // 描画の準備。失敗したら false（このフレームは描かない）
+    // 描画の準備。失敗したら false（このフレームは描かない）。返す大きさと、以後の座標は、ゲームの絵（16:9）の中のもの
+    bool begin(int* outW, int* outH);
     void end();
 
     void setAlpha(float a) { alpha_ = a; }  // これから描くもの全体の濃さ（0〜1）
@@ -69,6 +70,7 @@ private:
     IDirect3DStateBlock9* sb_ = nullptr;
     IDirect3DTexture9* tex_ = nullptr;
     IDirect3DSurface9* savedRT_ = nullptr;
+    float ox_ = 0, oy_ = 0;  // ゲームの絵の左上
     Image img_[kImages];
     std::vector<Vtx> batch_;
     std::unordered_map<uint64_t, Cell> cells_;

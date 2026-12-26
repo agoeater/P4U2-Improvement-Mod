@@ -1,4 +1,4 @@
-// 対戦カード表示のスキップ（オフラインだけ）と、トレーニング中のキャラ変更。
+// 対戦カード表示のスキップと、トレーニング中のキャラ変更。
 // どちらもゲームのデータを書くだけで、コードは書き換えません。
 //  * スキップ   … 裏のバトル読み込みが終わってから、ゲーム自身が使う「終了の印」を立てる
 //  * キャラ変更 … 試合の情報のキャラの欄を書き換え、ゲーム自身の「対戦カードから試合を読み直す」を要求する
@@ -74,6 +74,13 @@ public:
     // 毎フレーム 1 回。pressed = 決定などのボタンが今押されたか
     void tick(const IMemory& mem, IMemoryWriter* w, bool pressed);
 
+    // オンラインの対戦カード（tick のあとに呼ぶ）。ボタンや vs_skip の設定では飛ばない。
+    // 相手との約束ができているか（2 人とも飛ばす設定で、2 人とも読み込みが終わった）は Controller が確かめてから endOnlineCard を呼ぶ
+    bool onlineCardReady(const IMemory& m) const;            // カードが動いていて、通信も正常で、読み込みも終わった
+    bool onlineCardOver(const IMemory& m) const;             // カードでも試合でもない場面にいる（または読めない）
+    bool endOnlineCard(const IMemory& m, IMemoryWriter& w);
+    int onlineSkipped() const { return onlineSkipped_; }
+
     bool menuOpen() const { return open_; }
     bool openMenu(const IMemory& mem, const Permissions& perm);
     void closeMenu() { open_ = kept_ = false; }
@@ -94,6 +101,7 @@ public:
     int bgm() const { return bgm_; }
     // メインメニューから直接トレーニングに入れるか（通信していない・場面の切り替え中でない）
     bool quickReady(const IMemory& m, const Permissions& perm) const;
+    bool atMainMenu(const IMemory& m, const Permissions& perm) const;  // オフラインのメインメニューで、場面の切り替え中でもない
     bool quick() const { return quick_; }
     int side() const { return ownSide_; }
     void setBgmOwned(const std::vector<int>& v) { c_.bgmOwned = v; }
@@ -135,7 +143,7 @@ private:
     bool force_ = false;     // キャラ変更のあとは自動で飛ばす
     uint32_t padHeld_[4] = {~0u, ~0u, ~0u, ~0u};  // 前回押されていたボタン。最初は「全部押されている」として誤反応を防ぐ
     int fixTicks_ = 0;       // 1P のタイプの直しを続ける残り回数
-    int skipped_ = 0;
+    int skipped_ = 0, onlineSkipped_ = 0;
     std::string msg_;
 };
 

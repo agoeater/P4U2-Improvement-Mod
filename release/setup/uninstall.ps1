@@ -19,7 +19,7 @@ try {
         Write-Host $T.none
     }
     # また作れるもの
-    foreach ($f in 'p4u2im.log', 'p4u2im_preview.dat', 'p4u2im_preview.dat.tmp') {
+    foreach ($f in 'p4u2im.log', 'p4u2im_preview.dat', 'p4u2im_preview.dat.tmp', 'p4u2im_old.dll', 'p4u2im_update.tmp') {
         $p = Join-Path $dir $f
         if (Test-Path -LiteralPath $p) { Remove-Item -LiteralPath $p -Force }
     }
