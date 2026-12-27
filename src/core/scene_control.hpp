@@ -63,6 +63,8 @@ const char* charaName(int id);     // 今の言語で
 const char* charaNameJa(int id);   // 日本語（訳を引くキー）。範囲外は "?"
 bool charaHasShadow(int id);
 bool charaHasPersona(int id);
+// メニューで 1 行分を変える。row: 0 キャラ、1 タイプ、2 カラー、3 ペルソナの色、4 メガネ。変わったら true
+bool turnPick(CharPick& p, int row, int dir, int colors);
 std::string stageName(int id);
 std::string bgmName(int id);  // 正式な曲名
 std::string bgmNote(int id);  // だれの曲か（無ければ空）
@@ -109,6 +111,7 @@ public:
     void setFiles(std::vector<std::pair<int, std::string>> files, int now);
     // メインメニューかタイトル画面から直接トレーニングに入れるか（通信していない・場面の切り替え中でない）
     bool quickReady(const IMemory& m, const Permissions& perm) const;
+    bool atMenuScene(const IMemory& m) const;  // メニューの場面で、場面の切り替え中でもない（通信の状態は見ない。ランクマッチのメニューもここ）
     bool atMainMenu(const IMemory& m, const Permissions& perm) const;  // オフラインのメインメニューで、場面の切り替え中でもない
     bool inBattle(const IMemory& m) const;  // 試合の場面にいる（読み直しができる）
     bool quick() const { return quick_; }
@@ -117,6 +120,7 @@ public:
     // トレーニング中に呼ぶ。今の内容と選べるものを覚え、ini に残すもの（キーと値）を返す
     std::vector<std::pair<std::string, std::string>> remember(const IMemory& m, int ownSide);
     int colors() const { return colors_; }
+    int colorsOwned() const { return c_.colorsOwned > 0 ? c_.colorsOwned : c_.colorMax; }  // キャラ選択を開く前でも分かる、選べる色の数
     int skipped() const { return skipped_; }
     const std::string& message() const { return msg_; }
 

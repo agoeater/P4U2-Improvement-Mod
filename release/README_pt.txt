@@ -1,4 +1,4 @@
-﻿P4U2 Improvement Mod  v24
+﻿P4U2 Improvement Mod  v25
 Para a versão Steam de Persona 4 Arena Ultimax (não oficial)
 
 == Leia antes de usar ==
@@ -13,10 +13,10 @@ Para a versão Steam de Persona 4 Arena Ultimax (não oficial)
 2. Clique duas vezes em install.bat. Ele encontra a pasta do jogo sozinho.
 3. Inicie o jogo. Se um painel aparecer no canto superior esquerdo, funcionou.
 Para atualizar, execute o install.bat da versão nova (configurações e paletas são mantidas).
-A partir da v18, o mod pergunta no menu principal se você quer atualizar quando sai uma versão nova. Só se você escolher
-"Atualizar" ele baixa a d3d9.dll da página do GitHub e substitui o arquivo (confere se é igual ao publicado; a versão
-anterior fica em p4u2im_old.dll). Para isso, consulta o número da versão no GitHub a cada início. Envia só um pedido web
-comum, nunca suas configurações ou registros. Para desligar: TAB > "Atualização" > "Verificar ao iniciar".
+Quando sai uma versão nova, o mod avisa no menu principal e pode abrir a página de lançamento no navegador. Ele nunca baixa
+nem substitui arquivos (a atualização dentro do jogo, da v18 à v24, foi removida). Para avisar, consulta o número da versão
+no GitHub a cada início. Envia só um pedido web comum, nunca suas configurações ou registros.
+Para desligar: TAB > "Atualização" > "Verificar ao iniciar".
 Para remover, execute uninstall.bat. Ele pergunta se você quer apagar também as configurações e os registros.
 À mão: coloque a d3d9.dll ao lado do P4U2.exe. Para remover, apague-a.
 
@@ -52,7 +52,7 @@ Essas teclas não chegam ao jogo (por padrão o jogo também usa TAB como START;
 - Ferramentas: pausa e avanço de frame, estados salvos (4), salvar e editar gravações do boneco, voltar um replay e
   assumir o controle de qualquer ponto, esconder a barra de vida, música, editor de cores, botões, V-Sync,
   reiniciar o jogo
-- Pular a tela de versus com um botão (offline)
+- Pular a tela de versus com um botão (offline e replays)
 - Evolução do seu grau, cor e PSR online, além de ping e rollback durante as partidas
 - Iniciar o treino pelo título, pelo menu principal (também depois de abrir NETWORK) ou pela seleção de personagens do treino: pressione HOME, escolha personagens, cenário, música e
   o lado a controlar (1P ou 2P) e comece direto. O mod lembra a última configuração, então basta HOME e confirmar. Na
@@ -124,6 +124,13 @@ entrada, a revanche automática e os valores do personagem no treino online só 
   ping até o anfitrião aparecem por alguns segundos no alto da tela (o ping até você, se você for o anfitrião). O mod só lê
   valores que o jogo já tem e não afeta a partida. O nome só é mostrado; nunca é salvo nem enviado. Para desligar, use
   "Aviso de entrada" no TAB.
+- Login automático (desligado por padrão): escolha Sim em "Login automático" no TAB e o mod entra na rede uma vez, quando você
+  chega ao menu principal depois de iniciar o jogo.
+- Ranqueado (desligado por padrão, experimental): em TAB > "Ranqueado", escolha personagem, cor, navegador, condições de busca
+  etc. Com "Ao iniciar", o mod entra na fila ranqueada depois do login automático, após uma contagem de 5 segundos. Qualquer botão
+  interrompe a contagem. Também dá para entrar na hora pela mesma tela.
+  Já na fila, aperte HOME no menu ranqueado para mudar a escolha e entrar de novo sem passar pela seleção de personagem (o mod
+  cancela a entrada e entra outra vez). Não funciona depois que um adversário é encontrado, e não faz nada durante as partidas.
 Não há garantia oficial de que seja permitido jogar online com um mod instalado. Na dúvida, remova-o antes.
 Durante a partida, F4 alterna: oculta o gráfico no canto inferior direito > oculta tudo > mostra tudo.
 

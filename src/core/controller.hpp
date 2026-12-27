@@ -20,6 +20,8 @@
 #include "game_layout.hpp"
 #include "hitbox.hpp"
 #include "input_log.hpp"
+#include "auto_login.hpp"
+#include "rank_entry.hpp"
 #include "join_notice.hpp"
 #include "room_mods.hpp"
 #include "rematch.hpp"
@@ -45,6 +47,7 @@ struct ToolsConfig {
     bool enabled = true;      // ゲームの版が想定と違うときは mod が false にする
     AddrExpr pauseFlag;       // 0 以外にすると、描画だけ続けて試合の更新が止まる値
     AddrExpr stateManager;    // ロールバックの管理データ
+    AddrExpr modelSlots, modelPool;  // 3D の演出に使うモデルの表と、置き場
     AddrExpr padSlots;        // 1P・2P が使うパッドの番号（i32 が 2 つ）
     AddrExpr ownerSide;       // トレーニングで自分が動かす側（0 = 1P、1 = 2P）
     bool bgmLive = false;     // 読み直さずに曲を変える機能を使う
@@ -150,7 +153,7 @@ public:
 
     // ---- ツール（controller_tools.cpp）
     bool toolsOpen() const { return toolsOpen_; }
-    bool anyMenuOpen() const { return rematch_.open() || updateOpen_ || toolsOpen_ || menu_.open() || scene_.menuOpen(); }
+    bool anyMenuOpen() const { return rematch_.open() || rank_.open() || updateOpen_ || toolsOpen_ || menu_.open() || scene_.menuOpen(); }
     void onToolKey(MenuKey k, const IMemory& mem, IMemoryWriter* writer);
     UiWindow toolsWindow() const;
     // 毎フレーム、ゲームの入力のビットを渡す（割り当てた組み合わせを見張る。メニュー中は入力の読み取りに使う）
@@ -170,6 +173,7 @@ public:
     // リプレイを自分で操作している最中か（この間、パッドはゲームに渡さず、入力の表に書く）
     bool replayTaking() const { return replayTaking_; }
     void setKeyboard(uint32_t gameBits) { keyBits_ = gameBits; }  // キーボードの入力（リプレイの操作に使う）
+    std::string takeReplayNote() { return std::exchange(replayNote_, {}); }  // リプレイの状態を戻したとき、ログに書く 1 行
     std::optional<uint64_t> replaySink() const { return holdTicks_ > 0 ? std::nullopt : replaySink_; }  // 今のフレームの入力を書く場所
     // 読み直さずに曲を変える（鳴らすのは win/jukebox.cpp）。使えるかどうかと、選ばれた曲
     void setBgmUsable(bool ok) { bgmUsable_ = ok; }
@@ -212,6 +216,11 @@ public:
     std::string peerColorText() const;
     std::string shareNote() const;     // 共有の今の様子（ログ用。色や曲が届かないときの手がかり）。つながっていなければ空
     bool takeRoomReady() { return rematch_.takeReady(); }
+    AutoLogin& autoLogin() { return login_; }
+    // ランクマッチのエントリー（rank_entry.hpp）
+    p4im::RankEntry& rankEntry() { return rank_; }
+    void onRankKey(MenuKey k);
+    void openRank();  // ランクマッチの内容の画面を開く
     bool bgmAllowed() const { return perm_.sound || (perm_.cosmeticOnline && online_.battle()); }
     // 取り込んだ曲
     MusicFiles& music() { return music_; }
@@ -220,12 +229,11 @@ public:
     void bgmFailed();                       // 曲を鳴らせなかった（オンラインでは少し待ってやり直す）
     bool consumeRestart() { const bool r = restart_; restart_ = false; return r; }
 
-    // 新しい版のお知らせ（controller_update.cpp）。通信と入れ替えは win/updater.cpp
+    // 新しい版のお知らせ（controller_update.cpp）。通信は win/updater.cpp
     bool updateOpen() const { return updateOpen_; }
     UiWindow updateWindow() const;
-    void onUpdateKey(MenuKey k, const IMemory& mem, IMemoryWriter* writer);
+    void onUpdateKey(MenuKey k);
     void setUpdate(UpdateStage stage, const UpdateInfo& info = {});
-    void setUpdatePercent(int p) { update_.percent = p; }
     const UpdateState& updateState() const { return update_; }
     void keepUpdate(const UpdateState& u) { update_ = u; }  // 設定を読み直しても、確認の結果は残す
     UpdateRequest takeUpdateRequest() { const auto r = updateRequest_; updateRequest_ = UpdateRequest::None; return r; }
@@ -284,7 +292,7 @@ private:
     bool canOpenDummyMenu() const { return s_.dummy.configured() && perm_.overlay; }
     bool canOpenTools() const { return s_.tools.enabled; }  // 画面はどこでも開ける。中身は、今使えるものだけ出す
     // 新しい版のお知らせ
-    enum class Up { None, Check, Install, Page, Restart, Close, Skip, Auto };
+    enum class Up { None, Check, Page, Close, Skip, Auto };
     struct UpdateRow { Up id; UiRow row; };
     std::vector<UpdateRow> updateRows() const;
     void openUpdate(bool asked);  // asked = mod のほうから聞く
@@ -304,7 +312,7 @@ private:
         None, Pause, Step, PracticeDelay, StateSlot, StateSave, StateLoad, RecSlot, RecSave, RecFile, RecLoad, RecMirror, RecEdit,
         ShowHit, HitAll, HitHurt, HitHit, HitPush, HitThrow, HitOrigin, HitSide1, HitSide2, HitLine, HitFill, ShowMeter, ShowDamage, ShowInput,
         ReplaySeek, ReplaySide, ReplayTake, ReplayRetry, Bgm, Hud, ColorPage, Vsync,
-        ColorTarget, ColorChara, ColorNo, ColorBody, ColorFile, ColorPartRow, ColorOne, ColorHue, ColorSat, ColorVal, ColorPartReset, ColorReset, ColorSave, ColorUse, ColorOnline, ShareMode, CardSkip, InputDelay, Rematch, Train, TrainOn, TrainChara, TrainReset,  JoinNotice, RoomMods, OnlineBgm, MusicAdd, PadSwap, PadPage, Language, Update, Restart, Pad0, Pad1, Pad2, Pad3, PadBack,
+        ColorTarget, ColorChara, ColorNo, ColorBody, ColorFile, ColorPartRow, ColorOne, ColorHue, ColorSat, ColorVal, ColorPartReset, ColorReset, ColorSave, ColorUse, ColorOnline, ShareMode, CardSkip, InputDelay, Rematch, Train, TrainOn, TrainChara, TrainReset, AutoLogin, RankEntry, JoinNotice, RoomMods, OnlineBgm, MusicAdd, PadSwap, PadPage, Language, Update, Restart, Pad0, Pad1, Pad2, Pad3, PadBack,
         TrainItem0,  // ここから kTrainItems 個は、個別設定の項目
     };
     struct ToolRow { Tool id; UiRow row; };
@@ -313,9 +321,11 @@ private:
     void toolMessage(std::string m) { message_ = toolMsg_ = std::move(m); }
     bool timeAllowed() const { return s_.tools.enabled && (perm_.trainingWrites || perm_.replayWrites); }
     void tickTools(const IMemory& mem, IMemoryWriter* writer);
+    void tickRank(const IMemory& mem, double now, bool pressed, IMemoryWriter* writer);
     void setPaused(bool on);
     void stepOnce();
     std::vector<uint8_t> matchIdentity(const IMemory& mem) const;
+    StateModels stateModels(const IMemory& mem) const;
     void saveState(const IMemory& mem, IMemoryWriter* writer);
     void loadState(const IMemory& mem, IMemoryWriter* writer);
     void afterStateLoaded();
@@ -337,6 +347,7 @@ private:
     std::deque<ReplayMark> marks_;            // 1 秒ごとの状態（同じラウンドの分だけ）
     std::optional<ReplayMark> replayPoint_;   // 操作を始めたところ
     std::optional<uint64_t> replaySink_;
+    std::string replayNote_;
     bool replayTaking_ = false, replayFailed_ = false;
     int replayRound_ = -1, holdTicks_ = 0;
     uint32_t keyBits_ = 0;
@@ -385,6 +396,8 @@ private:
     void tickTrainHints(const IMemory& mem, int scene);
     JoinNotice joins_;
     p4im::RoomMods mods_;
+    AutoLogin login_;
+    p4im::RankEntry rank_;
     ShareTransport* roomNet_ = nullptr;
     p4im::Rematch rematch_;
     bool shareOk_ = false, cardReady_ = false;  // cardReady_ = この試合の対戦カードで、読み込みが終わった

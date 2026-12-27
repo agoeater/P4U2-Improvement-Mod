@@ -67,6 +67,44 @@ void Controller::tickLookSums(const IMemory& mem, int side) {
     share_.setWant(want);
 }
 
+// ランクマッチのエントリー。書くのはメインメニューだけ（rank_entry.hpp）
+void Controller::tickRank(const IMemory& mem, double now, bool pressed, IMemoryWriter* writer) {
+    p4im::RankEntry::In in;
+    in.on = s_.online.rankEntry && s_.tools.enabled;
+    in.loggedIn = login_.state() == AutoLogin::State::Done && login_.seconds() > 0;
+    in.menu = s_.tools.enabled && scene_.atMainMenu(mem, perm_);
+    in.scene = s_.tools.enabled && !online_.connected() && scene_.atMenuScene(mem);
+    in.others = online_.roomMembers(mem) >= 2;
+    in.busy = rematch_.open() || updateOpen_ || toolsOpen_ || menu_.open() || scene_.menuOpen();
+    in.pressed = pressed;
+    in.held = (padBits_ == ~0u ? 0 : padBits_) | keyBits_;
+    in.now = now;
+    rank_.setColors(scene_.colorsOwned());
+    if (rank_.tick(mem, writer, {s_.online.match, s_.online.rankState, s_.scene.confirm, s_.scene.popup}, in))
+        pendingToolIni_.push_back({"online", "rank_pick", rank_.pick().text()});
+    if (rank_.open() && (online_.battle() || (perm_.category == ModeCategory::Online && !rank_.atRankMenu()))) rank_.close();  // 試合が始まったら閉じる
+}
+
+void Controller::openRank() {
+    menu_.close();
+    updateOpen_ = false;
+    closeTools();
+    if (s_.scene.last) rank_.setFirst(s_.scene.last->pick[0]);
+    rank_.openPage(s_.online.rankEntry);
+}
+
+void Controller::onRankKey(MenuKey k) {
+    using C = p4im::RankEntry::Change;
+    const auto c = rank_.onKey(k);
+    if (c == C::Pick) pendingToolIni_.push_back({"online", "rank_pick", rank_.pick().text()});
+    if (c != C::Auto) return;
+    s_.online.rankEntry = rank_.autoOn();
+    pendingToolIni_.push_back({"online", "rank_entry", s_.online.rankEntry ? "true" : "false"});
+    if (!s_.online.rankEntry || s_.online.autoLogin) return;
+    s_.online.autoLogin = true;  // 先にログインが要る
+    pendingToolIni_.push_back({"online", "auto_login", "true"});
+}
+
 void Controller::tickShare(const IMemory& mem, double now, IMemoryWriter* writer) {
     const bool looks = s_.online.share != OnlineConfig::ShareMode::Off;
     const bool want = (looks || s_.online.cardSkip || s_.online.inputDelay || s_.online.rematch || s_.online.trainSet || delay_.locked() || train_.busy()) && shareNet_ && s_.tools.enabled;
@@ -83,7 +121,7 @@ void Controller::tickShare(const IMemory& mem, double now, IMemoryWriter* writer
     Rematch::In ri;
     ri.on = s_.online.rematch && shareNet_ && s_.tools.enabled;
     ri.usable = shareOk_ && online_.duel() && share_.connected();
-    ri.busy = updateOpen_ || toolsOpen_ || menu_.open() || scene_.menuOpen();
+    ri.busy = rank_.open() || updateOpen_ || toolsOpen_ || menu_.open() || scene_.menuOpen();
     ri.scene = di.scene;
     ri.peerSays = share_.peerRematch();
     ri.sent = share_.rematchSent();

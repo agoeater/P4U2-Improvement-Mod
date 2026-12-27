@@ -21,6 +21,7 @@ class Ini {
 public:
     static Ini parse(std::string_view text);
     const std::map<std::string, std::map<std::string, std::string>>& sections() const { return data_; }
+    void set(const std::string& section, const std::string& key, const std::string& value) { data_[section][key] = value; }  // 名前は小文字で
     void overlay(const Ini& top);  // top にある値で上書きする（空の値は「書いていない」とみなす）
     bool has(const std::string& section, const std::string& key) const;
     std::string get(const std::string& section, const std::string& key,

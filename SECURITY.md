@@ -11,8 +11,8 @@ an issue.
 - It runs inside the game's own process, as a `d3d9.dll` that the game loads. It doesn't open or change other processes.
 - It creates two kinds of network traffic: small messages through Steam, to your current opponent and to the people in
   your Player Match room, and a check for new versions on GitHub over HTTPS. It has no telemetry.
-- It downloads one thing only: its own new `d3d9.dll` from this repository's Releases, after you choose "Update".
-- It writes files only in the game folder. All of them start with `p4u2im`, except `d3d9.dll` itself when you update.
+- It never downloads or replaces files. (v18 to v24 could update themselves when you chose "Update". This was removed in v25.)
+- It writes files only in the game folder. All of them start with `p4u2im`.
 - The DLL doesn't touch the registry.
 - It uses no third-party libraries.
 
@@ -41,10 +41,13 @@ Code: [src/win/steam_net.cpp](src/win/steam_net.cpp) (sending and receiving), [s
 
 How received messages are handled:
 
-- Messages from anyone other than the current opponent are thrown away.
-- Messages over 2,048 bytes, with the wrong header or version, or with a length that doesn't match are ignored.
-  At most 2,000 messages are handled per match.
-- Character, color and table numbers are range-checked before use.
+- Messages from anyone other than the current opponent are thrown away, and at most 2,000 messages are handled per match
+  ([share.cpp](https://github.com/agoeater/P4U2-Improvement-Mod/blob/v25/src/core/share.cpp#L210), [the limit](https://github.com/agoeater/P4U2-Improvement-Mod/blob/v25/src/core/share.cpp#L13)).
+- Messages over 2,048 bytes are ignored ([steam_net.cpp](https://github.com/agoeater/P4U2-Improvement-Mod/blob/v25/src/win/steam_net.cpp#L78) when they arrive, [share.cpp](https://github.com/agoeater/P4U2-Improvement-Mod/blob/v25/src/core/share.cpp#L44) again before
+  use, [the limit](https://github.com/agoeater/P4U2-Improvement-Mod/blob/v25/src/core/share.hpp#L33-L34)).
+- Messages with the wrong header or version, or with a length that doesn't match, are ignored ([share.cpp](https://github.com/agoeater/P4U2-Improvement-Mod/blob/v25/src/core/share.cpp#L44)).
+- Character, color and table numbers, and the size of each kind of message, are checked before use ([share.cpp](https://github.com/agoeater/P4U2-Improvement-Mod/blob/v25/src/core/share.cpp#L46-L139)).
+- Tests: [size and count limits](https://github.com/agoeater/P4U2-Improvement-Mod/blob/v25/tests/test_core.cpp#L4568-L4595), [malformed messages and other senders](https://github.com/agoeater/P4U2-Improvement-Mod/blob/v25/tests/test_core.cpp#L4597-L4637).
 - The content is only ever used as colors, as a song number, or as the versus screen, input delay, rematch and character value signals. It is
   never used as code, text or a file path. Colors and signals are not written to disk; the log only notes things like the
   character and color number, the song and the agreed delay. A song you don't own is not played.
@@ -76,19 +79,18 @@ Code: [src/core/join_notice.cpp](src/core/join_notice.cpp), and `nameOf` in [src
 
 ## Network: checking for updates
 
-Code: [src/win/updater.cpp](src/win/updater.cpp) (requests and replacing the file), [src/core/update.cpp](src/core/update.cpp)
-(reading the answer and checking the file), [src/core/controller_update.cpp](src/core/controller_update.cpp) (the question).
+Code: [src/win/updater.cpp](src/win/updater.cpp) (the request, and opening the browser), [src/core/update.cpp](src/core/update.cpp)
+(reading the answer), [src/core/controller_update.cpp](src/core/controller_update.cpp) (the message on screen).
 
 - A few seconds after the game starts, it reads this repository's public release list from `api.github.com`, once. It is
   an ordinary HTTPS request with the User-Agent `P4U2-Improvement-Mod`. No setting, ID or record is sent, but GitHub can
   see your IP address, as with any website.
 - **On by default.** To turn it off, use `TAB` > "Update" > "Check at startup", or set `check = false` under `[update]`.
-- The question appears only in the offline main menu. Nothing is downloaded or changed until you choose "Update".
-- It then downloads `d3d9.dll` from this repository's Releases only, and replaces the current file only if its size and
-  SHA-256 match what GitHub lists, and it is a 64-bit DLL of this mod with the expected version. The previous file is
-  kept as `p4u2im_old.dll`. If a step fails, the current version stays.
-- These checks catch a damaged or swapped download. They don't protect you if this GitHub account itself is taken over,
-  because the DLL is not signed.
+- If there is a newer version, it says so once, in the offline main menu, with a button that opens the release page in your browser.
+- It only reads the list. The mod has no code that downloads or replaces files, so a taken-over GitHub account can't push anything
+  to your PC through it. Check a new version yourself before you install it: the `d3d9.dll` is not signed.
+- **v18 to v24 still have the old updater.** Please install v25 or later by hand. From v25 on, `d3d9.dll` is no longer attached to a
+  release on its own, so the old updater finds nothing to download and only shows the release page.
 
 ## Files
 
@@ -97,7 +99,7 @@ Written, all in the game folder:
 | File or folder | Contents |
 |---|---|
 | `p4u2im.ini`, `p4u2im_colors.ini` | Settings and edited colors |
-| `p4u2im.log` | Log, started again each time the game starts |
+| `p4u2im.log` | Log, started again each time the game starts. If the game crashes within 5 seconds of rewinding a replay or loading a state, it also gets the kind of error and code addresses (`src/win/crash_note.cpp`) |
 | `p4u2im_rank.csv` | Your online match history. It has the opponent's character, grade, color and PSR, but no name or ID |
 | `p4u2im_flow.txt` | Times between online matches, for measuring only. Off by default (`flow_log` under `[online]`) |
 | `p4u2im_perf.csv`, `p4u2im_slow.csv` | Written after each match, to find the cause of choppy play: date, mode, frame rate, slow frames, mod time, ping, rollback and input delay. No names or IDs, and never sent. On by default (`perf_log` under `[online]`) |
@@ -106,7 +108,6 @@ Written, all in the game folder:
 | `p4u2im_replay\` | Copies of the replays the game saved |
 | `p4u2im_preview.dat` | Menu pictures made from your own game files |
 | `p4u2im_music\` | Copies of the songs you pick with "Add music" |
-| `d3d9.dll`, `p4u2im_old.dll`, `p4u2im_update.tmp` | Only when you choose "Update": the new version, the previous one, and a temporary file |
 
 Read from elsewhere: `%APPDATA%\P4U2\Save` (the game's replays, only to copy them; turn this off with `archive = false`
 under `[replay]`), and the songs you pick with "Add music".
@@ -119,8 +120,14 @@ Code: `src/win/mod.cpp`, `src/win/log.cpp`, `src/win/preview_build.cpp`, `src/co
 - **Palettes** (`.p4pl`, `.hpl`) contain only colors and short texts. The size and header must match exactly, or the
   file is skipped (`src/core/palette_file.cpp`).
 - **Music** is decoded by Windows' own Media Foundation (`src/win/music_decode.cpp`).
-- **Don't use someone else's `p4u2im.ini` without reading it.** It can change memory addresses, and `chain_d3d9` can
-  name another DLL to load.
+- **`p4u2im.ini`** can change only the normal settings on a fixed list: keys, colors, display, dummy, tools and online options
+  (`sections` and `extraSettings` in `src/core/defaults.cpp`). Memory addresses, offsets and the way the mod tells which mode the game is in
+  are compiled in. If a file contains them, `userSettings` drops them before anything reads them, and the log names them.
+  The file can't name a DLL, a function or a hook ([test](https://github.com/agoeater/P4U2-Improvement-Mod/blob/v25/tests/test_core.cpp#L6531-L6584)). It can still turn on any normal option, such as auto login or
+  ranked entry, so look through a file you got from someone else.
+- **With v24 or older, don't use someone else's `p4u2im.ini`.** There it could change memory addresses, get around the check that keeps
+  hitboxes and training features offline, and name any DLL to load with `chain_d3d9`. All of this was removed in v25.
+- **DLLs:** any DLL placed in the game folder as `d3d9.dll` or `d3d9_chain.dll` runs with full access to your account. Only use ones you trust.
 
 ## Game memory and hooks
 
@@ -136,6 +143,11 @@ Code: `src/win/mod.cpp`, `src/win/log.cpp`, `src/win/preview_build.cpp`, `src/co
   first bytes are as expected (`src/win/jukebox.cpp`, `src/win/game_files.cpp`).
 - "Start training" writes your choices to the game's own match settings and asks the game to move on to the match. It works
   only on the title screen, in the offline main menu and in training character select (`quickReady` and `startQuick` in `src/core/scene_control.cpp`).
+- **Auto login** and **ranked entry** (both off by default) call the function that the game's own online menu uses when you pick an item
+  (`src/win/room_ready.cpp`), after checking its first bytes. Ranked entry also writes the character, color, navigator and search conditions you chose
+  to the places where the game keeps them, and presses Confirm on the game's own questions (`src/core/rank_entry.cpp`). It writes only while you
+  are not entered, never starts once an opponent is found, and does nothing during a match. After a change it calls one more game function to refresh the text in
+  the ranked menu.
 - In Player Match rooms with just two people, and only if both players turned the option on:
   - **Input delay** writes the agreed number to the game's input counters at the start of each round, before any input is
     stored (`src/core/net_delay.cpp`). If the two sides don't match, the rest of the match uses the game's own 3 frames.
@@ -160,10 +172,10 @@ window is in front. Keys are not logged. Code: `src/win/input.cpp`.
 
 - Loads the real `d3d9.dll`, plus `mfplat.dll` and `mfreadwrite.dll` for music and `winhttp.dll` for the update check, from the Windows system folder.
 - If `d3d9_chain.dll` exists in the game folder, it loads that instead of the Windows `d3d9.dll`. This is for DXVK or
-  ReShade.
+  ReShade. The name and folder are fixed and can't be changed in the settings (`src/win/proxy.cpp`).
 - "Restart game" starts `P4U2.exe` again and closes the current game. The new one waits for the old one to end
   (`src/win/restart.cpp`). "Add music" shows the normal Windows
-  "open file" window. The release page button in "Update" opens this repository in your browser. It starts no other programs.
+  "open file" window. The release page button in "Update" opens this repository in your browser. The address is fixed in the code. It starts no other programs.
 
 ## Installer
 
@@ -178,10 +190,10 @@ If you'd rather not run it, copy `d3d9.dll` by hand.
 ## Checking it yourself
 
 - **The safest way is to build it from this source** (see [README.md](README.md#build-it-yourself)) and use your own `d3d9.dll`.
-- To check the release file: the `d3d9.dll` in the v24 release was compared with one built from this source using MSVC
-  19.44.35230. Only 16 of its 1,646,592 bytes differed: two compiler-made names that depend on the folder the source is in,
-  and the build time stored in the file. SHA-256 of the `d3d9.dll` in v24 (the same file is in the zip and on its own):
-  `9f48367a82d26008d39ccf499a8b22954caa26e2d5a4f6b96fb5edbe496535df`
+- To check the release file: the `d3d9.dll` in the v25 release was compared with one built from this source using MSVC
+  19.44.35230. Only 16 of its 1,680,896 bytes differed: two compiler-made names that depend on the folder the source is in,
+  and the build time stored in the file. SHA-256 of the `d3d9.dll` in the v25 zip:
+  `e692d96d36b94093a6943b8eb9aa64993e54f3b399e1b4fbcf79c6a2548d1a0a`
 - To list every place that sends data, starts a program, loads a DLL or writes a file:
 
 ```sh

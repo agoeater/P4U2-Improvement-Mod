@@ -38,6 +38,12 @@ constexpr double kNoticeTime = 4;
 constexpr int kRows = 3;                           // はい・はい（リプレイも保存）・いいえ
 }  // namespace
 
+uint32_t confirmButton(const IMemory& m, const AddrExpr& at) {
+    const auto cfg = resolve(at, m);
+    const int key = cfg ? readAs<int32_t>(m, *cfg).value_or(-1) : -1;
+    return key < 0 || key > 2 ? 0 : key == kConfirmIsD ? kBtnD : kBtnB;
+}
+
 void Rematch::finish(End e) {
     phase_ = Phase::Idle;
     end_ = e;
@@ -89,9 +95,7 @@ void Rematch::tick(const IMemory& m, const Where& at, const In& in) {
 
     const auto match = resolve(at.match, m), room = resolve(at.room, m);
     auto i32 = [&](uint64_t a) { return readAs<int32_t>(m, a).value_or(-1); };
-    const auto cfg = resolve(at.confirm, m);
-    const int key = cfg ? i32(*cfg) : -1;
-    confirm_ = key < 0 || key > 2 ? 0 : key == kConfirmIsD ? kBtnD : kBtnB;
+    confirm_ = confirmButton(m, at.confirm);
     const uint32_t cancel = confirm_ == kBtnD ? kBtnB : kBtnD;
     if (open()) {  // 選ぶ画面の決定とキャンセルは、ゲームのメニューと同じボタン（結果の画面を送るつもりで押しても、断ったことにならないように）
         if (edge & confirm_) onKey(MenuKey::Enter, now_);

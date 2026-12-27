@@ -29,6 +29,8 @@ add_library(p4im_core STATIC
   src/core/share.cpp
   src/core/net_delay.cpp
   src/core/train_set.cpp
+  src/core/auto_login.cpp
+  src/core/rank_entry.cpp
   src/core/join_notice.cpp
   src/core/room_mods.cpp
   src/core/rematch.cpp
@@ -79,6 +81,7 @@ if(WIN32)
     src/win/game_files.cpp
     src/win/jukebox.cpp
     src/win/room_ready.cpp
+    src/win/crash_note.cpp
     src/win/train_hook.cpp
     src/win/steam_net.cpp
     src/win/music_decode.cpp
@@ -97,7 +100,7 @@ if(WIN32)
   # 曲の取り込み（読み取りと組み立て）を、ゲームを起動せずに確かめる道具（ふだんは作らない）
   add_executable(music_probe EXCLUDE_FROM_ALL tools/music_probe.cpp src/win/music_decode.cpp src/win/music_picker.cpp)
   target_link_libraries(music_probe PRIVATE p4im_core ole32 shell32 user32 mfuuid mf mfplat mfreadwrite)
-  # 新しい版の確認と入れ替えを、手元の偽の公開ページで確かめる道具（ふだんは作らない）
+  # 新しい版の確認を、ゲームを起動せずに確かめる道具（ふだんは作らない）
   add_executable(update_probe EXCLUDE_FROM_ALL tools/update_probe.cpp src/win/updater.cpp)
   target_link_libraries(update_probe PRIVATE p4im_core ole32 shell32 user32)
   # 隣に mod の d3d9.dll があると、そちらを読んでしまうので別のフォルダに出す

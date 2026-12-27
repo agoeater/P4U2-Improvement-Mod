@@ -35,6 +35,8 @@ ToolsConfig ToolsConfig::fromIni(const Ini& ini, std::vector<std::string>* w) {
     };
     addr("pause_flag", c.pauseFlag);
     addr("state_manager", c.stateManager);
+    addr("model_slots", c.modelSlots);
+    addr("model_pool", c.modelPool);
     addr("pad_slots", c.padSlots);
     addr("owner_side", c.ownerSide);
     addr("hud_flag", c.hudFlag);
@@ -124,6 +126,10 @@ std::vector<uint8_t> Controller::matchIdentity(const IMemory& mem) const {
     return id;
 }
 
+StateModels Controller::stateModels(const IMemory& mem) const {
+    return {resolve(s_.tools.modelSlots, mem).value_or(0), resolve(s_.tools.modelPool, mem).value_or(0)};
+}
+
 void Controller::saveState(const IMemory& mem, IMemoryWriter* writer) {
     if (perm_.replayWrites) { replayStart(mem, writer); return; }  // リプレイでは「ここから操作」
     auto mgr = resolve(s_.tools.stateManager, mem);
@@ -131,7 +137,7 @@ void Controller::saveState(const IMemory& mem, IMemoryWriter* writer) {
     if (!statesUsable_) { toolMessage(tr("この環境ではセーブステートを使えません")); return; }
     if (!perm_.trainingWrites) { toolMessage(tr("セーブステートはトレーニングで使えます")); return; }
     if (!frame_.players[0].valid || !frame_.players[1].valid) { toolMessage(tr("試合が始まっていません")); return; }
-    const auto r = captureState(mem, *mgr, matchIdentity(mem), states_[stateSlot_]);
+    const auto r = captureState(mem, *mgr, matchIdentity(mem), states_[stateSlot_], nullptr, nullptr, stateModels(mem));
     const std::string n = std::to_string(stateSlot_ + 1);
     toolMessage(r == StateResult::Ok ? trf("状態 {0} に保存しました", n)
                 : r == StateResult::NoList ? tr("保存する範囲の一覧が読めません") : tr("状態を保存できませんでした"));
@@ -145,10 +151,11 @@ void Controller::loadState(const IMemory& mem, IMemoryWriter* writer) {
     const std::string n = std::to_string(stateSlot_ + 1);
     if (!states_[stateSlot_].filled()) { toolMessage(trf("状態 {0} は空です", n)); return; }
     releaseDummy(mem, writer);  // ダミーに流している入力は止める
-    switch (restoreState(mem, *writer, *mgr, matchIdentity(mem), states_[stateSlot_])) {
-        case StateResult::Ok: afterStateLoaded(); toolMessage(trf("状態 {0} を読み込みました", n)); break;
+    switch (restoreState(mem, *writer, *mgr, matchIdentity(mem), states_[stateSlot_], stateModels(mem))) {
+        case StateResult::Ok: replayNote_ = "state restore: training"; afterStateLoaded(); toolMessage(trf("状態 {0} を読み込みました", n)); break;
         case StateResult::Changed: states_[stateSlot_].clear(); toolMessage(trf("試合が変わったので、状態 {0} は使えません", n)); break;
         case StateResult::CannotWrite: toolMessage(tr("書き込めない場所があるので、読み込みませんでした")); break;
+        case StateResult::ModelGone: toolMessage(tr("3D の演出が出ている場面には戻せません")); break;
         default: toolMessage(tr("状態を読み込めませんでした")); break;
     }
 }
@@ -187,6 +194,7 @@ void Controller::writeSlot(const IMemory& mem, IMemoryWriter* writer, const Inpu
 
 void Controller::openTools(const IMemory& mem) {
     scene_.hideMenu();
+    rank_.close();
     menu_.close();
     lastMenu_ = Menu::Tools;
     updateOpen_ = false;
@@ -431,6 +439,13 @@ std::vector<Controller::ToolRow> Controller::toolRows() const {
         delayRow.note = tr("目安: ping 60ms ごとに 1F");
         field(Tool::Rematch, tr("再戦"), s_.online.rematch ? tr("試合のあとに選ぶ") : tr("使わない"), true, share_.peerRematch() ? tr("相手もオンです") : tr("2 人ともオンのとき")).tone = s_.online.rematch ? Tone::Good : Tone::Dim;
         field(Tool::Train, tr("トレーニングの個別設定"), s_.online.trainSet ? tr("値を選ぶ") : tr("ゲームのまま"), true, s_.online.trainSet ? trainStatus() : tr("決定で値を選ぶ")).tone = s_.online.trainSet ? Tone::Good : Tone::Dim;
+        const auto login = login_.state();
+        field(Tool::AutoLogin, tr("自動ログイン"), s_.online.autoLogin ? tr("する") : tr("しない"), true,
+              !s_.online.autoLogin ? tr("起動したとき") : login == p4im::AutoLogin::State::Asked ? tr("ログイン中…") : login == p4im::AutoLogin::State::Failed ? tr("ログインできませんでした")
+              : login == p4im::AutoLogin::State::Done ? tr("ログイン済み") : tr("メインメニューで")).tone = s_.online.autoLogin ? Tone::Good : Tone::Dim;
+        if (s_.online.rankState.valid)
+            field(Tool::RankEntry, tr("ランクマにエントリー"), s_.online.rankEntry ? tr("起動したとき") : tr("自動ではしない"), true,
+                  rank_.known() ? netCharName(netCharOf(rank_.pick().c.chara, rank_.pick().c.shadow)) : tr("決定でキャラを選ぶ")).tone = s_.online.rankEntry ? Tone::Good : Tone::Dim;
         field(Tool::JoinNotice, tr("入室のお知らせ"), s_.online.joinNotice ? tr("出す") : tr("出さない"), true, tr("プレマの対戦中")).tone = s_.online.joinNotice ? Tone::Good : Tone::Dim;
         const std::string mods = roomModNames();
         field(Tool::RoomMods, tr("同じ mod の人"), s_.online.roomMods ? tr("出す") : tr("出さない"), true,
@@ -470,9 +485,8 @@ std::vector<Controller::ToolRow> Controller::toolRows() const {
     if (!online_.battle()) {
         const auto st = update_.stage;
         const std::string v = "v" + update_.info.version;
-        const bool news = st == UpdateStage::Found || st == UpdateStage::Done;
-        field(Tool::Update, tr("アップデート"), st == UpdateStage::Found ? trf("{0} が出ています", v) : st == UpdateStage::Done ? tr("再起動すると新しい版になります") : st == UpdateStage::Loading ? tr("ダウンロード中")
-              : st == UpdateStage::Latest ? tr("最新です") : tr("確認する"), true, "v" P4IM_VERSION).tone = news ? Tone::Accent : Tone::Normal;
+        field(Tool::Update, tr("アップデート"), st == UpdateStage::Found ? trf("{0} が出ています", v)
+              : st == UpdateStage::Latest ? tr("最新です") : tr("確認する"), true, "v" P4IM_VERSION).tone = st == UpdateStage::Found ? Tone::Accent : Tone::Normal;
     }
     UiRow b;
     b.kind = Kind::Button;
@@ -717,6 +731,26 @@ void Controller::toolAct(Tool id, int dir, const IMemory& mem, IMemoryWriter* wr
         case Tool::Rematch:
             s_.online.rematch = !s_.online.rematch;
             pendingToolIni_.push_back({"online", "rematch", s_.online.rematch ? "true" : "false"});
+            break;
+        case Tool::RankEntry:  // 左右で自動の入・切、決定で内容の画面
+            if (press) {
+                openRank();
+                break;
+            }
+            s_.online.rankEntry = !s_.online.rankEntry;
+            pendingToolIni_.push_back({"online", "rank_entry", s_.online.rankEntry ? "true" : "false"});
+            if (s_.online.rankEntry && !s_.online.autoLogin) {
+                s_.online.autoLogin = true;
+                pendingToolIni_.push_back({"online", "auto_login", "true"});
+            }
+            break;
+        case Tool::AutoLogin:
+            s_.online.autoLogin = !s_.online.autoLogin;
+            pendingToolIni_.push_back({"online", "auto_login", s_.online.autoLogin ? "true" : "false"});
+            if (!s_.online.autoLogin && s_.online.rankEntry) {  // ログインしなければ、エントリーもできない
+                s_.online.rankEntry = false;
+                pendingToolIni_.push_back({"online", "rank_entry", "false"});
+            }
             break;
         case Tool::JoinNotice:
             s_.online.joinNotice = !s_.online.joinNotice;

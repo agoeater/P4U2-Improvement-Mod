@@ -5,15 +5,11 @@
 #include <shellapi.h>
 #include <winhttp.h>
 
-#include <fstream>
-#include <functional>
 #include <iterator>
 #include <stdexcept>
 #include <thread>
 
 namespace p4im::win {
-
-namespace fs = std::filesystem;
 
 namespace {
 std::string withCode(const std::string& what) { return what + " (" + std::to_string(GetLastError()) + ")"; }
@@ -49,7 +45,7 @@ struct Handle {
 };
 
 // limit を超えたら失敗にする。https から http への転送は WinHTTP が断る（既定の動き）
-std::string getOnce(const std::string& url, bool plainHttp, size_t limit, const std::function<void(size_t)>& progress) {
+std::string getOnce(const std::string& url, size_t limit) {
     Http http;
     if (!http.ok()) fail("winhttp.dll");
     const std::wstring w(url.begin(), url.end());
@@ -61,14 +57,13 @@ std::string getOnce(const std::string& url, bool plainHttp, size_t limit, const 
     u.lpszUrlPath = path;
     u.dwUrlPathLength = static_cast<DWORD>(std::size(path));
     if (!http.WinHttpCrackUrl(w.c_str(), 0, 0, &u)) fail("url");
-    const bool secure = u.nScheme == INTERNET_SCHEME_HTTPS;
-    if (!secure && !plainHttp) throw std::runtime_error("not https");
+    if (u.nScheme != INTERNET_SCHEME_HTTPS) throw std::runtime_error("not https");
     Handle s{http, http.WinHttpOpen(L"P4U2-Improvement-Mod", WINHTTP_ACCESS_TYPE_AUTOMATIC_PROXY, nullptr, nullptr, 0)};
     if (!s.h) fail("WinHttpOpen");
     http.WinHttpSetTimeouts(s.h, 10000, 10000, 10000, 20000);
     Handle c{http, http.WinHttpConnect(s.h, host, u.nPort, 0)};
     if (!c.h) fail("WinHttpConnect");
-    Handle r{http, http.WinHttpOpenRequest(c.h, L"GET", path, nullptr, WINHTTP_NO_REFERER, WINHTTP_DEFAULT_ACCEPT_TYPES, secure ? WINHTTP_FLAG_SECURE : 0)};
+    Handle r{http, http.WinHttpOpenRequest(c.h, L"GET", path, nullptr, WINHTTP_NO_REFERER, WINHTTP_DEFAULT_ACCEPT_TYPES, WINHTTP_FLAG_SECURE)};
     if (!r.h) fail("WinHttpOpenRequest");
     if (!http.WinHttpSendRequest(r.h, WINHTTP_NO_ADDITIONAL_HEADERS, 0, WINHTTP_NO_REQUEST_DATA, 0, 0, 0) || !http.WinHttpReceiveResponse(r.h, nullptr)) throw Cut(withCode("request"));
     DWORD status = 0, size = sizeof status;
@@ -81,80 +76,33 @@ std::string getOnce(const std::string& url, bool plainHttp, size_t limit, const 
         if (n == 0) return out;
         out.append(buf.data(), n);
         if (out.size() > limit) throw std::runtime_error("too large");
-        if (progress) progress(out.size());
     }
 }
 
-std::string get(const std::string& url, bool plainHttp, size_t limit, const std::function<void(size_t)>& progress) {
+std::string get(const std::string& url, size_t limit) {
     for (int left = 2;; --left) {
-        try { return getOnce(url, plainHttp, limit, progress); } catch (const Cut&) { if (left == 0) throw; }
+        try { return getOnce(url, limit); } catch (const Cut&) { if (left == 0) throw; }
         Sleep(1000);
     }
 }
 
-std::string readAll(const fs::path& p) {
-    std::ifstream f(p, std::ios::binary);
-    return std::string(std::istreambuf_iterator<char>(f), {});
-}
-
-void swapDll(const std::string& bytes, const UpdateInfo& info, const fs::path& self) {
-    const fs::path tmp = self.parent_path() / L"p4u2im_update.tmp", old = self.parent_path() / L"p4u2im_old.dll";
-    struct Clean { const fs::path& p; ~Clean() { DeleteFileW(p.c_str()); } } clean{tmp};
-    {
-        std::ofstream f(tmp, std::ios::binary | std::ios::trunc);
-        f.write(bytes.data(), static_cast<std::streamsize>(bytes.size()));
-        f.close();
-        if (!f) fail("cannot write p4u2im_update.tmp");
-    }
-    if (sha256Hex(readAll(tmp)) != info.sha256) throw std::runtime_error("p4u2im_update.tmp was changed or removed (antivirus?)");
-    if (!DeleteFileW(old.c_str()) && GetLastError() != ERROR_FILE_NOT_FOUND) fail("cannot replace p4u2im_old.dll");
-    if (!MoveFileExW(self.c_str(), old.c_str(), 0)) fail("cannot rename the current file");
-    if (!MoveFileExW(tmp.c_str(), self.c_str(), MOVEFILE_WRITE_THROUGH)) {
-        const DWORD e = GetLastError();
-        MoveFileExW(old.c_str(), self.c_str(), 0);
-        SetLastError(e);
-        fail("cannot place the new file");
-    }
-    if (sha256Hex(readAll(self)) != info.sha256) {  // 置いた直後にウイルス対策ソフトが隔離した、など
-        DeleteFileW(self.c_str());
-        MoveFileExW(old.c_str(), self.c_str(), 0);
-        throw std::runtime_error("the new file was changed or removed (antivirus?)");
-    }
-}
 }  // namespace
 
-template <class F>
-void Updater::run(F f, UpdateStage onError) {
+void Updater::check(const std::string& current) {
     if (state_) return;
     auto s = std::make_shared<State>();
-    auto work = [s, f, onError] {
-        try { f(*s); } catch (const std::exception& e) { s->event.stage = onError; s->event.log = e.what(); }
+    auto work = [s, current] {
+        try {
+            bool ok = false;
+            const auto found = pickUpdate(get(kUpdateApi, 4 << 20), current, &ok);
+            if (!ok) throw std::runtime_error("unexpected answer");
+            s->event.stage = found ? UpdateStage::Found : UpdateStage::Latest;
+            if (found) s->event.info = *found;
+        } catch (const std::exception& e) { s->event.stage = UpdateStage::CheckFailed; s->event.log = e.what(); }
         s->done = true;
     };
-    try { std::thread(work).detach(); } catch (const std::exception& e) { s->event = {onError, {}, e.what()}; s->done = true; }
+    try { std::thread(work).detach(); } catch (const std::exception& e) { s->event = {UpdateStage::CheckFailed, {}, e.what()}; s->done = true; }
     state_ = std::move(s);
-}
-
-void Updater::check(const std::string& current) {
-    run([src = src_, current](State& s) {
-        bool ok = false;
-        const auto found = pickUpdate(get(src.api, src.plainHttp, 4 << 20, nullptr), current, &ok, src.files);
-        if (!ok) throw std::runtime_error("unexpected answer");
-        s.event.stage = found ? UpdateStage::Found : UpdateStage::Latest;
-        if (found) s.event.info = *found;
-    }, UpdateStage::CheckFailed);
-}
-
-void Updater::install(const UpdateInfo& info, const fs::path& self) {
-    run([src = src_, info, self](State& s) {
-        s.event.info = info;
-        if (info.url.empty() || info.url.compare(0, src.files.size(), src.files) != 0) throw std::runtime_error("no file");
-        const std::string b = get(info.url, src.plainHttp, static_cast<size_t>(info.size), [&](size_t n) { s.percent = static_cast<int>(n * 100 / static_cast<size_t>(info.size)); });
-        if (static_cast<int64_t>(b.size()) != info.size || sha256Hex(b) != info.sha256) throw std::runtime_error("SHA-256 does not match");
-        if (modDllVersion(b) != info.version) throw std::runtime_error("not the expected version");
-        swapDll(b, info, self);
-        s.event.stage = UpdateStage::Done;
-    }, UpdateStage::InstallFailed);
 }
 
 std::optional<Updater::Event> Updater::take() {
@@ -162,14 +110,6 @@ std::optional<Updater::Event> Updater::take() {
     auto e = std::move(state_->event);
     state_.reset();
     return e;
-}
-
-fs::path ownModulePath() {
-    HMODULE m = nullptr;
-    wchar_t p[32768];
-    if (!GetModuleHandleExW(GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS | GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT, reinterpret_cast<LPCWSTR>(&ownModulePath), &m)) return {};
-    const DWORD n = GetModuleFileNameW(m, p, static_cast<DWORD>(std::size(p)));
-    return n && n < std::size(p) ? fs::path(p) : fs::path();
 }
 
 void openBrowser(const std::string& url) {

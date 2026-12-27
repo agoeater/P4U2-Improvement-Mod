@@ -158,6 +158,7 @@ OnlineConfig OnlineConfig::fromIni(const Ini& ini, std::vector<std::string>* w) 
     addr("data", c.data);
     addr("session", c.session);
     addr("match", c.match);
+    addr("rank_state", c.rankState);
     addr("train_setting", c.trainSetting);
     addr("ping", c.ping);
     addr("pending", c.pending);
@@ -174,6 +175,9 @@ OnlineConfig OnlineConfig::fromIni(const Ini& ini, std::vector<std::string>* w) 
     c.trainSet = ini.getBool("online", "train_set", false);
     c.trainValues = trainFromText(ini.get("online", "train_values"));
     c.joinNotice = ini.getBool("online", "join_notice", true);
+    c.autoLogin = ini.getBool("online", "auto_login", false);
+    c.rankEntry = ini.getBool("online", "rank_entry", false);
+    c.rankPick = trim(ini.get("online", "rank_pick"));
     c.roomMods = ini.getBool("online", "room_mods", true);
     c.bgm = static_cast<int>(std::clamp<int64_t>(ini.getInt("online", "bgm", -1), -1, 0xFFF));
     c.bgmFile = unescapeName(ini.get("online", "bgm_file"));
@@ -275,6 +279,11 @@ void OnlineInfo::tick(const IMemory& mem, double now, NetMeter& net, double samp
         nextData_ = now + 0.25;
         readData(mem, net);
     }
+}
+
+int OnlineInfo::roomMembers(const IMemory& mem) const {
+    const auto room = cfg_.session.valid ? resolve(cfg_.session, mem) : std::nullopt;
+    return room ? readAs<uint8_t>(mem, *room + kMembers).value_or(0) : 0;
 }
 
 void OnlineInfo::readBattle(const IMemory& mem, double now, NetMeter& net, double sampleHz) {

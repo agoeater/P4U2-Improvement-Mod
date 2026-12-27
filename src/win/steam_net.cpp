@@ -11,7 +11,6 @@ namespace p4im::win {
 
 namespace {
 constexpr int kReliable = 8;          // 順番どおりに必ず届ける
-constexpr int kMaxMessage = 2048;
 
 #pragma pack(push, 1)
 struct Identity {                     // SteamNetworkingIdentity（136 バイト）
@@ -64,7 +63,7 @@ bool SteamNet::ready() {
 uint64_t SteamNet::selfId() { return ready() ? self_ : 0; }
 
 bool SteamNet::send(uint64_t to, const std::string& bytes) {
-    if (!ready() || bytes.size() > kMaxMessage) return false;
+    if (!ready() || !shareSizeOk(static_cast<int64_t>(bytes.size()))) return false;
     Identity who;
     who.id = to;
     return gSend(net_, &who, bytes.data(), static_cast<uint32_t>(bytes.size()), kReliable, channel_) == 1;
@@ -76,7 +75,7 @@ bool SteamNet::receive(uint64_t* from, std::string* bytes) {
     if (gReceive(net_, channel_, &m, 1) != 1 || !m) return false;
     *from = m->peer.type == 16 ? m->peer.id : 0;
     bytes->clear();
-    if (m->data && m->size > 0 && m->size <= kMaxMessage) bytes->assign(static_cast<const char*>(m->data), static_cast<size_t>(m->size));
+    if (m->data && shareSizeOk(m->size)) bytes->assign(static_cast<const char*>(m->data), static_cast<size_t>(m->size));
     gRelease(m);
     return true;
 }

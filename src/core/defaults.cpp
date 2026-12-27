@@ -1,12 +1,16 @@
 #include "defaults.hpp"
 
+#include <algorithm>
+#include <map>
+#include <set>
+
 #include "i18n.hpp"
 
 namespace p4im {
 
 namespace {
 // ゲームの中の場所（Steam 版。restart.cpp の isKnownGame() が確かめる版のもの）と、ふだん変えない値。
-// 使う人の p4u2im.ini に同じ項目があれば、そちらを使う。
+// 使う人の p4u2im.ini に書いてあっても変わらない（userSettings）。
 constexpr char kBuiltin[] = R"INI(
 [mode]
 address = $main+0xD0DE80
@@ -27,6 +31,7 @@ history_sec = 60
 data = $main+0x8E0E50
 session = $main+0x8E0E40
 match = $main+0x9153E0
+rank_state = $main+0x655580
 train_setting = $main+0xF9F740
 scene = $main+0xD0DE84
 flow_log = false
@@ -64,6 +69,8 @@ y = 0x8:f32
 w = 0xC:f32
 h = 0x10:f32
 max_boxes = 32
+shift_x = 0x17C:i32
+shift_y = 0x180:i32
 [entities]
 list = $main+0xE88ED0, 0
 count = 162
@@ -185,12 +192,14 @@ command_slot = 5
 enabled = true
 pause_flag = $main+0x8D94F0
 state_manager = $main+0x14FAC90
+model_slots = $main+0x7A9CA0
+model_pool = $main+0x6520A0
 pad_slots = $main+0xD0EA54
 owner_side = $main+0xD0E294
 hud_flag = $main+0x148D108
 bgm_live = true
 [scene]
-vs_skip_modes = 0, 1, 2, 3, 9, 11, 12
+vs_skip_modes = 0, 1, 2, 3, 7, 9, 11, 12
 char_color_max = 28
 info = $main+0xD0DDF0
 net = $main+0x9153E0
@@ -214,7 +223,6 @@ const std::vector<Section>& sections() {
             {"enabled", "true", N_("false にすると、この mod は何もしません")},
             {"ui_scale", "1.0", N_("mod の画面の大きさ")},
             {"ui_accent", "FFD21F", N_("差し色（RRGGBB）。例: FFD21F 黄、4DA3FF 青、FF4D6A 赤")},
-            {"chain_d3d9", "", N_("DXVK や ReShade など、ほかの d3d9.dll と一緒に使うとき: そちらの名前を d3d9_chain.dll に変えると、自動で読み込みます（別の名前にしたときだけ、ここに書きます）")},
         }},
         {"keys", N_("キーの割り当て。F1〜F12, HOME, END, INSERT, DELETE, TAB, PAUSE, A〜Z, 0〜9 など。NONE で割り当てなし"), {
             {"panel", "F1", N_("左上の情報パネル")},
@@ -285,6 +293,9 @@ const std::vector<Section>& sections() {
             {"input_delay", "-1", N_("2 人部屋のプレイヤーマッチの入力遅延（-1 = ゲームのまま、0〜6 フレーム）。相手も同じ mod で選んでいるときだけ使い、大きいほうの値を 2 人とも使います")},
             {"rematch", "false", N_("2 人部屋のプレイヤーマッチで、試合のあとに再戦を選べるようにするか（相手も同じ mod でオンにしているときだけ）。2 人とも選ぶと、準備完了とキャラ選択を自動で進めます")},
             {"train_set", "false", N_("2 人部屋のオンラインのトレーニングで、キャラクター個別設定の値を選ぶか（相手も同じ mod でオンにしているときだけ）。値はゲーム中の画面（TAB）で選びます")},
+            {"auto_login", "false", N_("ゲームを起動してメインメニューに着いたら、自動でネットワークにログインするか（メニューで NETWORK を開いたときと同じ）")},
+            {"rank_entry", "false", N_("自動ログインのあと、ランクマッチに自動でエントリーするか（始める前に数秒待ち、どれかボタンを押すと止まる）")},
+            {"rank_pick", "", N_("ランクマッチにエントリーする内容（ゲーム中の画面で選ぶと、ここに入ります）")},
             {"join_notice", "true", N_("プレイヤーマッチの対戦中に、誰かが部屋へ入ってきたら、名前と部屋主との ping を画面の上に数秒出すか（読むだけで、保存も送信もしません）")},
             {"room_mods", "true", N_("プレイヤーマッチの部屋で、同じ mod を入れている人を見分けて名前を出すか（部屋にいる人に短い合図を送り、相手からも見えます。名前は保存も送信もしません）")},
             {"graph", "true", N_("オンラインの対戦中、右下に ping とロールバックのグラフを出すか")},
@@ -292,7 +303,7 @@ const std::vector<Section>& sections() {
             {"perf_log", "true", N_("対戦ごとのフレームレート・mod の処理時間・回線・入力遅延を p4u2im_perf.csv に、遅れたコマを p4u2im_slow.csv に残す（カクつきの原因を調べるため。名前は入らず、送信もしません）")},
         }},
         {"update", "", {
-            {"check", "true", N_("起動したときに、新しい版が出ているか GitHub の公開ページで確かめるか（入れ替えるのは、画面で「アップデートする」を選んだときだけ）")},
+            {"check", "true", N_("起動したときに、新しい版が出ているか GitHub の公開ページで確かめるか（知らせるだけ。ダウンロードや入れ替えはしない）")},
         }},
         {"dummy", N_("ダミーの行動。くわしい設定はゲーム中の画面（F11）で変えると、ここに入ります"), {
             {"start_on", "false", N_("起動したときからオンにするか")},
@@ -301,7 +312,43 @@ const std::vector<Section>& sections() {
     };
     return v;
 }
+
+// ひな形には書かないが、p4u2im.ini で変えてよい設定（多くは、ゲーム中の画面で変えると mod が書き込む）
+const std::map<std::string, std::set<std::string>>& extraSettings() {
+    static const std::map<std::string, std::set<std::string>> v = [] {
+        std::map<std::string, std::set<std::string>> m = {
+            {"scene", {"quick_last", "stages_owned", "colors_owned"}},
+            {"hitbox", {"pixels_per_unit", "offset_x", "offset_y", "boxes_face_left", "box_y_down"}},  // 位置合わせ
+            {"online", {"flow_log", "bgm", "bgm_file", "train_values"}},
+            {"tools", {"enabled", "bgm_live", "bgm_owned", "training_bgm_file", "practice_delay", "frame_stop"}},
+            {"update", {"skip"}},
+            {"dummy", {"burst_chance"}},
+        };
+        for (const char* when : {"wakeup", "guard", "hit"})
+            for (const char* what : {"_slots", "_commands", "_chance", "_delay", "_delay_random"}) m["dummy"].insert(std::string(when) + what);
+        return m;
+    }();
+    return v;
+}
+
+bool mayChange(const std::string& section, const std::string& key) {
+    for (auto& s : sections())
+        if (section == s.name && std::any_of(s.items.begin(), s.items.end(), [&](const Item& i) { return key == i.key; })) return true;
+    const auto e = extraSettings().find(section);
+    return e != extraSettings().end() && e->second.count(key) != 0;
+}
 }  // namespace
+
+Ini userSettings(const Ini& own, std::vector<std::string>* ignored) {
+    Ini out;
+    const Ini def = defaultIni();
+    for (auto& [s, kv] : own.sections())
+        for (auto& [k, v] : kv) {
+            if (mayChange(s, k)) out.set(s, k, v);
+            else if (ignored && !v.empty() && v != def.get(s, k)) ignored->push_back("[" + s + "] " + k);
+        }
+    return out;
+}
 
 Ini defaultIni() {
     std::string s = kBuiltin;

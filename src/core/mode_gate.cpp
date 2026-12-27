@@ -123,7 +123,7 @@ Permissions Gate::update(const GateInputs& in) {
 
     if (!p.overlay) {
         if (onlineEvidence) p.reason = why;
-        else if (!in.modeRaw) p.reason = tr("モードの値が読めません（settings.ini の [mode] address を設定してください）");
+        else if (!in.modeRaw) p.reason = tr("モードの値が読めません");
         else if (p.category == ModeCategory::Unknown) p.reason = trf("モードの値が一覧にありません（値: {0}）", *in.modeRaw);
         else if (!allowedCat) p.reason = trf("{0}では表示しない設定です", categoryName(p.category));
         else p.reason = tr("確認中…");

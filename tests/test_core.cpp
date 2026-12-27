@@ -1480,6 +1480,12 @@ TEST(objects_follow_links_and_active_flags) {
     { const Box q = one().boxes.back(); const double cx = o.x + o.w / 2, cy = -(o.y + o.h / 2);
       NEAR(q.w, o.h); NEAR(q.h, o.w); NEAR(q.x + q.w / 2, -cy); NEAR(-(q.y + q.h / 2), cx); }
     g.m.set<int32_t>(E + 0x3CC, 0);
+    // 絵のずらし量: ゲームは絵にも四角にも足す（大きさを変える前）
+    g.m.set<int32_t>(E + 0x17C, 120); g.m.set<int32_t>(E + 0x180, -30);
+    for (const auto& c : {one()}) for (size_t i = 0; i < c.boxes.size(); ++i) CHECK(c.boxes[i].x == plain.boxes[i].x + 120 && c.boxes[i].y == plain.boxes[i].y - 30 && c.boxes[i].w == plain.boxes[i].w);
+    g.m.set<int32_t>(E + 0x3D8, 2000); CHECK(one().boxes.back().x == (o.x + 120) * 2); g.m.set<int32_t>(E + 0x3D8, 1000);
+    g.m.set<int32_t>(E + 0x17C, 0x7F000000); g.m.set<int32_t>(E + 0x180, 0); CHECK(one().boxes.back().x == o.x);  // 読む場所の間違い
+    g.m.set<int32_t>(E + 0x17C, 0);
     // 効いていない攻撃判定は出さない。もう当てたものは印を付ける
     g.m.set<int32_t>(E + 0x5F8, 1); CHECK(hits(one()) == 1 && one().boxes.back().spent && !plain.boxes.back().spent);
     g.m.set<int32_t>(E + 0x5F8, 0);
@@ -2756,6 +2762,12 @@ TEST(vs_skip_needs_press_and_offline) {
     { FakeMemory m; sceneMem(m, 0, 3); SceneControl s(sceneCfg()); vsFrames(s, m, 50); CHECK(m.writes == 0); }
     { FakeMemory m; sceneMem(m, 4, 3); SceneControl s(sceneCfg()); vsFrames(s, m, 50, 5); CHECK(m.writes == 0); }
     { FakeMemory m; sceneMem(m, 7, 3); SceneControl s(sceneCfg()); vsFrames(s, m, 50, 5); CHECK(m.writes == 0); }
+    const auto def = SceneConfig::fromIni(defaultIni());   // 標準の設定では、リプレイ（7）でも飛ばせる。オンライン（4）は入らない
+    CHECK(def.skip && std::count(def.skipModes.begin(), def.skipModes.end(), 7) == 1 && std::count(def.skipModes.begin(), def.skipModes.end(), 4) == 0);
+    auto replay = sceneCfg(); replay.skipModes = def.skipModes;
+    { FakeMemory m; sceneMem(m, 7, 3); SceneControl s(replay); vsFrames(s, m, 50); CHECK(m.writes == 0); vsFrames(s, m, 3, 0); CHECK(m.get<int32_t>(V + 0x190) == 0x1000); }
+    { FakeMemory m; sceneMem(m, 7, 1); SceneControl s(replay); vsFrames(s, m, 50, 5); CHECK(m.writes == 0); }                                       // 読み込み中
+    { FakeMemory m; sceneMem(m, 7, 3); m.set<int32_t>(N + 0x2D4, 1); SceneControl s(replay); vsFrames(s, m, 50, 5); CHECK(m.writes == 0); }   // 通信中
     { FakeMemory m; sceneMem(m, 0, 3); m.set<int32_t>(N + 0x2D4, 1); SceneControl s(sceneCfg()); vsFrames(s, m, 50, 5); CHECK(m.writes == 0); }
     { FakeMemory m; sceneMem(m, 0, 3); for (int i = 0; i < 4; ++i) m.bytes.erase(N + 0x2D4 + i); SceneControl s(sceneCfg()); vsFrames(s, m, 50, 5); CHECK(m.writes == 0); }
     { FakeMemory m; sceneMem(m, 0, 3); SceneControl s(sceneCfg()); for (int i = 0; i < 60; ++i) s.tick(m, &m, true); CHECK(m.writes == 0); }  // 対戦カード以外
@@ -3115,6 +3127,58 @@ struct FakeState {  // ロールバックの管理データと、対象の範囲
         for (uint64_t i = 0; i < 100; ++i) m.set<uint8_t>(B + i, static_cast<uint8_t>(200 - i));
     }
 };
+
+struct FakeModels {  // 3D の演出に使うモデルの表。使い終わると、箱の中身は空になる
+    static constexpr uint64_t SLOTS = 0x240000000ull, POOL = 0x240001000ull, TABLE = 0x240002000ull, BOXES = 0x240003000ull;
+    static uint64_t box(int i) { return 0x240010000ull + 0x100 * static_cast<uint64_t>(i); }
+    static void put(FakeMemory& m) {
+        m.set<uint64_t>(SLOTS + 8, TABLE); m.set<int32_t>(SLOTS + 0x10, 4);
+        for (int i = 0; i < 780; ++i) m.set<int32_t>(ENDS + 4 * i, -1);
+        m.set<uint64_t>(POOL + 8, BOXES); m.set<int32_t>(POOL + 0x14, 4);
+        for (int i = 0; i < 4; ++i) { m.set<int32_t>(TABLE + 8 * i, 0); m.set<int32_t>(TABLE + 8 * i + 4, i); m.set<uint64_t>(BOXES + 8 * i, box(i)); m.set<uint64_t>(box(i) + 8, 0); }
+    }
+    static constexpr uint64_t ENDS = FakeState::MGR + 0x13028;
+    static bool waiting(FakeMemory& m) { for (int i = 0; i < 780; ++i) if (m.get<int32_t>(ENDS + 4 * i) != -1) return true; return false; }
+    static void end(FakeMemory& m, int i) { m.set<int32_t>(TABLE + 8 * i, 2); m.set<int32_t>(ENDS + 0x104 * 3 + 4 * i, 2); m.set<int32_t>(ENDS + 0x104 * 3 + 0x100, 0); }
+    static void use(FakeMemory& m, int i, uint64_t model) { m.set<int32_t>(TABLE + 8 * i, model ? 1 : 0); m.set<uint64_t>(box(i) + 8, model); }
+};
+
+TEST(state_with_3d_models) {
+    FakeMemory m;
+    FakeState::put(m); FakeModels::put(m);
+    const StateModels at{FakeModels::SLOTS, FakeModels::POOL};
+    const std::vector<uint8_t> id{1};
+    auto save = [&] { StateSnapshot s; CHECK(captureState(m, FakeState::MGR, id, s, nullptr, nullptr, at) == StateResult::Ok); return s; };
+    auto load = [&](const StateSnapshot& s) { m.set<uint8_t>(FakeState::A, 0x99); m.writes = 0; return restoreState(m, m, FakeState::MGR, id, s, at); };
+    const auto none = save();
+    FakeModels::use(m, 2, 0x5000);
+    const auto one = save();
+    CHECK(none.models.empty() && one.models.size() == 1 && one.models[0].same({2, 2, 0x5000}) && !one.models[0].ending);
+    CHECK(load(one) == StateResult::Ok && load(none) == StateResult::Ok);          // まだ残っている・あとから増えただけ
+    FakeModels::use(m, 2, 0);
+    CHECK(load(one) == StateResult::ModelGone && m.writes == 0 && load(none) == StateResult::Ok);   // 片付いた
+    m.set<int32_t>(FakeModels::TABLE + 16, 1);
+    CHECK(load(one) == StateResult::ModelGone && m.writes == 0);                   // 使用中の印だけで、中身が空
+    FakeModels::use(m, 2, 0x6000);
+    CHECK(load(one) == StateResult::ModelGone && m.writes == 0);                   // 別のモデルが入った
+    FakeModels::use(m, 2, 0x5000);
+    CHECK(load(one) == StateResult::Ok);
+    FakeModels::end(m, 2);                                                         // 片付けを待っている 1 フレーム
+    const auto ending = save();
+    CHECK(ending.models.size() == 1 && ending.models[0].ending);
+    CHECK(load(one) == StateResult::Ok && !FakeModels::waiting(m));                // 待っている分は取り消す（取り消さないと、ゲームが止まる）
+    FakeModels::end(m, 2);
+    CHECK(load(none) == StateResult::Ok && !FakeModels::waiting(m));
+    FakeModels::use(m, 2, 0);                                                      // 待っている間に保存したものは、片付いた形で戻す
+    m.set<int32_t>(FakeModels::TABLE + 16, 2);
+    CHECK(load(ending) == StateResult::Ok && m.get<int32_t>(FakeModels::TABLE + 16) == 0);
+    FakeModels::use(m, 2, 0); FakeModels::end(m, 1);
+    CHECK(load(one) == StateResult::ModelGone && m.writes == 0 && FakeModels::waiting(m));   // 戻さないときは、取り消さない
+    FakeModels::put(m); FakeModels::use(m, 2, 0x5000);
+    m.set<int32_t>(FakeModels::SLOTS + 0x10, 100000);                              // 表がおかしいとき
+    StateSnapshot bad;
+    CHECK(load(one) == StateResult::ModelGone && captureState(m, FakeState::MGR, id, bad, nullptr, nullptr, at) == StateResult::Failed);
+}
 
 TEST(state_capture_and_restore) {
     FakeMemory m;
@@ -3511,6 +3575,58 @@ TEST(replay_rewind_and_take_over) {
     CHECK(!c.replayTaking());
 }
 
+TEST(replay_rewind_skips_3d_effects) {
+    ToolGame g;
+    constexpr uint64_t RP = 0x700000000ull;
+    g.m.set<uint64_t>(FakeState::MGR + 0x600 + 3 * 0x400, RP); g.m.set<uint64_t>(FakeState::MGR + 0x600 + 3 * 0x400 + 8, 0x1000);
+    g.m.set<uint64_t>(FakeState::MGR + 0x600 + 3 * 0x400 + 16, 0);
+    for (int i = 0; i < 0x1000; i += 4) g.m.set<int32_t>(RP + i, 0);
+    FakeModels::put(g.m);
+    g.ini = Ini::setValue(g.ini, "replay", "manager", "0x700000000");
+    g.ini = Ini::setValue(g.ini, "tools", "model_slots", "0x240000000");
+    g.ini = Ini::setValue(g.ini, "tools", "model_pool", "0x240001000");
+    g.m.set<int32_t>(FakeGame::MAIN + 0x1000, 6);
+    std::vector<std::string> warn;
+    Controller c = makeController(g, &warn);
+    CHECK(warn.empty());
+    double t = 0;
+    auto frame = [&] { return g.m.get<int32_t>(RP + 0x10); };
+    auto to = [&](int f) { while (frame() < f) { g.m.set<int32_t>(RP + 0x10, frame() + 1); c.tick(g.m, t, 1920, 1080, &g.m); t += 1.0 / 60; } };
+    auto seek = [&](MenuKey k) {
+        c.onToolAction(Action::ToggleTools, g.m, &g.m);
+        const int row = rowOf(c.toolsWindow(), "巻き戻し");
+        CHECK(row >= 0);
+        for (int i = 0; i < 40; ++i) { const auto w = c.toolsWindow(); int n = 0, at = -1; for (auto& r : w.rows) { if (r.kind != UiRow::Kind::Field && r.kind != UiRow::Kind::Button) continue; if (r.selected) at = n; ++n; } if (at == row) break; c.onToolKey(MenuKey::Down, g.m, &g.m); }
+        const int before = frame(); g.m.writes = 0;
+        c.onToolKey(k, g.m, &g.m);
+        c.onToolAction(Action::ToggleTools, g.m, &g.m);
+        return frame() - before;
+    };
+    to(150);
+    FakeModels::use(g.m, 1, 0x5000);        // 演出が始まって、
+    to(290);
+    FakeModels::use(g.m, 1, 0);             // 終わる
+    to(320);
+    // 1 秒前は演出の途中なので、その手前まで戻る（空の箱を指す状態は書かない）
+    const int d = seek(MenuKey::Left);
+    CHECK(d < -160 && frame() < 150);
+    CHECK(!c.takeReplayNote().empty());
+    CHECK(g.m.get<int32_t>(FakeModels::TABLE + 8) == 0);
+    const int at = frame();
+    CHECK(seek(MenuKey::Right) >= 0 && (frame() == at || frame() > 290));   // 進めるときも、演出の途中には行かない
+    // どこも演出の途中なら、書かずに知らせる
+    Controller c2 = makeController(g, nullptr);
+    c2.tick(g.m, t, 1920, 1080, &g.m);
+    FakeModels::use(g.m, 1, 0x5000);
+    for (int i = 0; i < 200; ++i) { g.m.set<int32_t>(RP + 0x10, frame() + 1); c2.tick(g.m, t, 1920, 1080, &g.m); t += 1.0 / 60; }
+    c2.onToolAction(Action::SaveState, g.m, &g.m);    // ここから操作する
+    CHECK(c2.replayTaking());
+    FakeModels::use(g.m, 1, 0);
+    const int now = frame();
+    c2.onToolAction(Action::LoadState, g.m, &g.m);
+    CHECK(frame() == now && c2.lastMessage().find("3D の演出") != std::string::npos);
+}
+
 // ---------------------------------------------------------------- カラー編集・体力ゲージ・曲・描画設定
 
 TEST(color_edit_math) {
@@ -3904,6 +4020,294 @@ TEST(tools_frame_meter_modes) {
     c.onAction(Action::ToggleFrameMeter); CHECK((state() == std::pair{true, true}));   // F3 は入・切だけ
 }
 
+TEST(auto_login_asks_once) {
+    constexpr uint64_t NET = 0x500000;
+    const auto at = AddrExpr::parse("0x500000");
+    auto fresh = [&](FakeMemory& m) { for (int i = 0; i < 0x100; i += 4) m.set<int32_t>(NET + i, 0); };
+    using St = AutoLogin::State;
+    struct Run {
+        FakeMemory m; AutoLogin a; double t = 0; int asked = 0;
+        void go(const AddrExpr& at, double sec, bool on = true, bool menu = true) { for (const double end = t + sec; t < end; t += 1 / 60.0) { a.tick(m, at, on, menu, t); asked += a.take(); } }
+    };
+    {   // メニューに着いて少したったら 1 回だけ頼み、つながったら終わり
+        Run r; fresh(r.m);
+        r.go(at, 5, true, false); CHECK(r.asked == 0);       // まだメニューではない
+        r.go(at, 0.4); CHECK(r.asked == 0);
+        r.go(at, 0.3); CHECK(r.asked == 1 && r.a.state() == St::Asked);
+        r.go(at, 1); r.m.set<int32_t>(NET, 2); r.go(at, 1, true, false); r.m.set<int32_t>(NET, 3); r.go(at, 3);
+        CHECK(r.a.state() == St::Asked);
+        r.m.set<int32_t>(NET, 1); r.go(at, 0.1); CHECK(r.a.state() == St::Asked);
+        r.m.set<int32_t>(NET + 4, 1); r.go(at, 0.1); CHECK(r.a.state() == St::Done && r.a.seconds() > 4 && r.a.seconds() < 6);
+        fresh(r.m); r.go(at, 10);                           // あとで切れても、勝手につなぎ直さない
+        CHECK(r.asked == 1 && r.m.writes == 0);
+    }
+    {   // 切ってあれば何もしない。途中で入れたら、その時から
+        Run r; fresh(r.m); r.go(at, 5, false); CHECK(r.asked == 0);
+        r.go(at, 1); CHECK(r.asked == 1);
+    }
+    {   // 本人が先につないだ
+        Run r; fresh(r.m); r.m.set<int32_t>(NET, 3); r.go(at, 3); CHECK(r.asked == 0 && r.a.state() == St::Waiting);
+        r.m.set<int32_t>(NET, 1); r.go(at, 1); CHECK(r.a.state() == St::Done);
+        fresh(r.m); r.go(at, 5); CHECK(r.asked == 0);
+    }
+    {   // 頼みごとが残っている・エラーの状態・番地が読めない
+        Run r; fresh(r.m); r.m.set<int32_t>(NET + 0x24, 7); r.go(at, 3); CHECK(r.asked == 0);
+        r.m.set<int32_t>(NET + 0x24, 0); r.m.set<int32_t>(NET + 0xA4, 99); r.go(at, 3); CHECK(r.asked == 0);
+        r.m.set<int32_t>(NET + 0xA4, 0); r.m.set<int32_t>(NET, 0xD); r.go(at, 3); CHECK(r.asked == 0);
+        Run q; q.go(at, 3); q.go(AddrExpr{}, 3); CHECK(q.asked == 0);
+    }
+    {   // つながらなかったら、くり返さない。切って入れ直したら、もう一度
+        Run r; fresh(r.m); r.go(at, 1); CHECK(r.asked == 1);
+        r.go(at, 3); CHECK(r.a.state() == St::Failed && r.asked == 1);
+        r.go(at, 20); CHECK(r.asked == 1);
+        r.go(at, 0.1, false); r.go(at, 1); CHECK(r.asked == 2);
+        r.a.refused(); r.go(at, 5); CHECK(r.a.state() == St::Failed && r.asked == 2);
+        r.go(at, 0.1, false); r.m.set<int32_t>(NET, 0); r.go(at, 1); r.m.set<int32_t>(NET, 3); r.go(at, 100); CHECK(r.a.state() == St::Failed && r.asked == 3);
+    }
+    CHECK(!OnlineConfig::fromIni(Ini::parse(""), nullptr).autoLogin && OnlineConfig::fromIni(Ini::parse("[online]\nauto_login=true\n"), nullptr).autoLogin);
+}
+
+static UiRow rankGo(const RankEntry& r) {  // 「エントリーする」の行
+    for (auto& w : r.window().rows) if (w.kind == UiRow::Kind::Button) return w;
+    return {};
+}
+
+struct RankWorld {  // ゲームのメニューのまね（頼みごとに、実機の記録と同じ順で応える）
+    static constexpr uint64_t NET = 0x500000, ENT = 0x510000, CFM = 0x520000, POP = 0x530000;
+    FakeMemory m; RankEntry r; RankEntry::In in; RankEntry::Where at;
+    std::vector<int> asked; double t = 0, stepAt = 0; bool answer = true, dead = false; int cursor = 0, presses = 0, saved = 0, redraws = 0, copy = -2, panel = -2; uint32_t last = 0;
+    const char *entryName = "NETTSK_RankAskEntry", *cancelName = "NETTSK_RankAskEntryCancel", *popup = entryName;
+    // copy = メニューが持つキャラの写し（メニューが出ている間だけ更新される）、panel = 「キャラクター」の欄（開いたときと書き直したときに、写しから作る）
+    std::vector<int> regAt;  // 問いに「はい」と答えたときの、登録のキャラ
+    RankWorld() {
+        for (int i = 0; i < 0x320; i += 4) m.set<int32_t>(NET + i, 0);
+        for (int i = 0; i < 0x280; i += 4) m.set<int32_t>(POP + i, 0);
+        conds({2, 4, 7, 9, 12, 17});   // ゲームの初めの値
+        go(1, 1); m.set<int32_t>(NET + 0x2F4, -1); m.set<int32_t>(ENT, 0); m.set<int32_t>(CFM, 0);
+        at = {AddrExpr::parse("0x500000"), AddrExpr::parse("0x510000"), AddrExpr::parse("0x520000"), AddrExpr::parse("0x530000")};
+        in.on = in.loggedIn = in.menu = in.scene = true;
+    }
+    void conds(std::array<int, 6> v) { for (int i = 0; i < 6; ++i) m.set<int32_t>(NET + 0xFC + 4 * i, v[i]); }
+    std::array<int, 6> conds() const { std::array<int, 6> v; for (int i = 0; i < 6; ++i) v[i] = m.get<int32_t>(NET + 0xFC + 4 * i); return v; }
+    int reg(int i) const { return m.get<int32_t>(NET + 0x2F4 + 4 * i); }
+    void go(int state, int step, int win = 0) { m.set<int32_t>(NET, state); m.set<int32_t>(NET + 4, step); m.set<int32_t>(NET + 0xDC, win); m.set<int32_t>(NET + 0x1C, 1); stepAt = t; }
+    void open(bool on) { for (int i = 0; i < 32; ++i) m.set<char>(POP + 0x20 + i, i < static_cast<int>(strlen(popup)) ? popup[i] : 0); m.set<int32_t>(POP + 0x230, on); m.set<int32_t>(POP + 0x274, cursor); }
+    void frame() {
+        in.now = t += 1 / 60.0;
+        const int state = m.get<int32_t>(NET), step = m.get<int32_t>(NET + 4);
+        in.menu = in.menu && state == 1;
+        saved += r.tick(m, &m, at, in);
+        if (r.takeRedraw()) { ++redraws; panel = copy; CHECK(state == 4 && step == 0x1C && m.writes > 0); }   // 欄を書き直すのは、メニューが見えていて、登録を書いたとき
+        if (m.get<int32_t>(NET + 0xDC) == 7) copy = reg(0);   // ゲームの更新は mod のあと
+        in.pressed = false;
+        if (const int what = r.take()) {
+            asked.push_back(what);
+            if (!dead && what == 6) { go(4, reg(0) >= 0 ? 0x1C : 0x20, reg(0) >= 0 ? 7 : 8); panel = copy; }
+            if (!dead && what == 0x12) {
+                const bool again = m.get<int32_t>(ENT) == 1;   // エントリー中なら、取り消しの問い
+                go(4, again ? 0x1E : 0x1D, 7);
+                popup = again ? cancelName : entryName;
+                open(true);
+            }
+        }
+        const uint32_t b = r.press(), edge = b & ~last;
+        last = b;
+        if (edge) ++presses;
+        if ((step == 0x1D || step == 0x1E) && m.get<int32_t>(POP + 0x230)) {
+            if (edge & 3) m.set<int32_t>(POP + 0x274, 0);
+            if (edge & 0x2000) { const bool yes = m.get<int32_t>(POP + 0x274) == 0 && answer; open(false); if (yes) { m.set<int32_t>(ENT, step == 0x1D ? 1 : 3); regAt.push_back(reg(0)); } go(4, 0x1C, 7); }
+        }
+    }
+    void sec(double s) { for (int i = 0, n = static_cast<int>(s * 60 + 0.5); i < n; ++i) frame(); }
+};
+
+TEST(rank_entry_runs_the_game_menu) {
+    using P = RankEntry::Phase; using E = RankEntry::End;
+    const auto pick = RankPick::parse("0, 1, 27, 0, 15, 7");
+    CHECK(pick && pick->who() == "0, 1, 27, 0, 15, 7" && pick->text() == "0, 1, 27, 0, 15, 7, 0, 0, 1, 0, 0, 0");
+    {   // 画面を出し、5 秒待ってから、選んだ内容で始める
+        RankWorld x; x.r.setPick(pick);
+        x.sec(0.3); CHECK(x.r.phase() == P::Idle);
+        x.sec(0.3); CHECK(x.r.open() && x.m.writes == 0 && uiText(x.r.window())[1].find("秒後に") != std::string::npos);
+        x.sec(4.5); CHECK(x.r.open() && x.m.writes == 0 && x.asked.empty());
+        x.sec(4); CHECK(x.r.end() == E::Entered && x.r.runs() == 1 && (x.asked == std::vector<int>{6, 0x12}) && x.presses == 1 && x.m.writes == 1 && x.saved == 0 && x.redraws == 1 && x.panel == 22);
+        CHECK(x.reg(0) == 22 && x.reg(1) == 27 && x.reg(2) == 1 && x.reg(3) == 0 && x.reg(4) == 15 && x.reg(5) == 7);  // 実機で登録された値と同じ
+        CHECK(!x.r.notice().empty());
+        x.go(1, 1); x.m.set<int32_t>(RankWorld::ENT, 0); x.in.menu = true; x.sec(20);   // 起動してから 1 回だけ。あとは何も書かない
+        CHECK(x.r.phase() == P::Idle && x.asked.size() == 2 && x.m.writes == 1 && x.r.notice().empty());
+    }
+    {   // カーソルが「いいえ」にあれば動かしてから。決定が D の設定でも B の設定でも、設定のほうを押す
+        RankWorld x; x.r.setPick(pick); x.cursor = 1; x.sec(12); CHECK(x.r.end() == E::Entered && x.presses == 2);
+        RankWorld y; y.r.setPick(pick); y.m.set<int32_t>(RankWorld::CFM, 1); y.sec(12); CHECK(y.last != 0x2000 && y.r.end() != E::Entered && y.r.runs() == 1);
+    }
+    {   // 待っている間に押せば止まる。最初の 1 回では、何も決まらない
+        for (int how = 0; how < 3; ++how) {
+            RankWorld x; x.r.setPick(pick); x.sec(2); CHECK(x.r.open());
+            if (how == 0) x.r.onKey(MenuKey::Enter); else if (how == 1) x.in.pressed = true; else x.in.held = 0x4000;
+            x.sec(0.1); x.in.held = 0; x.sec(20);
+            CHECK(x.r.open() && x.m.writes == 0 && x.asked.empty() && uiText(x.r.window())[1].find("秒後に") == std::string::npos);
+            CHECK(x.r.onKey(MenuKey::Enter) == RankEntry::Change::None); x.sec(3); CHECK(x.r.end() == E::Entered);   // もう一度押せば始まる
+        }
+        RankWorld x; x.r.setPick(pick); x.sec(2); x.r.onKey(MenuKey::Backspace); CHECK(x.r.open()); x.r.onKey(MenuKey::Backspace); CHECK(!x.r.open());
+        x.sec(20); CHECK(x.asked.empty() && x.m.writes == 0);
+        RankWorld y; y.r.setPick(pick); y.sec(2); y.in.menu = false; y.sec(1); y.in.menu = true; y.sec(10); CHECK(y.asked.empty() && y.m.writes == 0);   // メニューから離れた
+    }
+    {   // 始まらない: 切ってある・自動ログインではない・ほかの画面・もうエントリーしている・書けない
+        for (int how = 0; how < 5; ++how) {
+            RankWorld x; x.r.setPick(pick);
+            if (how == 0) x.in.on = false;
+            if (how == 1) x.in.loggedIn = false;
+            if (how == 2) x.in.busy = true;
+            if (how == 3) x.m.set<int32_t>(RankWorld::ENT, 1);
+            if (how == 4) x.go(6, 0x3F);
+            x.sec(10); CHECK(x.r.phase() == P::Idle && x.m.writes == 0 && x.asked.empty());
+        }
+        RankWorld x; x.r.setPick(pick); x.at.entry = AddrExpr{}; x.sec(10); CHECK(x.r.phase() == P::Idle && x.m.writes == 0);
+    }
+    {   // 途中でやめる: 本人が押した・応えない・知らない小窓・断られた・別の場所へ行った
+        for (int how = 0; how < 6; ++how) {
+            RankWorld x; x.r.setPick(pick);
+            if (how == 1) x.dead = true;
+            if (how == 2) x.entryName = "NETTSK_RankAskEntryCancel";
+            if (how == 3) x.answer = false;
+            if (how == 5) x.cursor = 7;
+            x.sec(0.5); x.r.onKey(MenuKey::Up); x.r.onKey(MenuKey::Enter); x.sec(0.2);
+            if (how == 0) { CHECK(x.r.running()); x.in.held = 0x2000; }
+            if (how == 4) x.go(4, 0x20, 8);
+            x.sec(0.1); x.in.held = 0; x.sec(15);
+            CHECK(x.r.phase() == P::Idle && x.r.runs() == 1 && x.r.end() == (how == 0 ? E::Stopped : E::Failed));
+            CHECK(x.m.get<int32_t>(RankWorld::ENT) == 0 && x.m.writes == 1 && x.presses == (how == 3 ? 1 : 0));
+            x.sec(20); CHECK(x.r.runs() == 1 && x.r.notice().empty());
+        }
+    }
+}
+
+TEST(rank_entry_swaps_while_entered) {
+    using P = RankEntry::Phase; using E = RankEntry::End;
+    auto make = [](RankWorld& x) {   // 鳴上でエントリーして、ランクマッチのメニューで待っている
+        x.in.on = false;
+        const int v[] = {0, 3, 0, 3, -1, 7};
+        for (int i = 0; i < 6; ++i) x.m.set<int32_t>(RankWorld::NET + 0x2F4 + 4 * i, v[i]);
+        x.m.set<int32_t>(RankWorld::ENT, 1); x.go(4, 0x1C, 7);
+        x.sec(1); x.saved = 0; x.m.writes = 0;
+    };
+    auto change = [](RankWorld& x) { x.r.openPage(false); x.r.onKey(MenuKey::Down); x.r.onKey(MenuKey::Right); };  // 最初の行はキャラ
+    auto go = [&](RankWorld& x) { while (!rankGo(x.r).selected) x.r.onKey(MenuKey::Down); x.r.onKey(MenuKey::Enter); };
+    {
+        RankWorld x; make(x); CHECK(x.r.atRankMenu() && x.r.pick().c.chara == 0);
+        change(x); x.sec(0.1); CHECK(x.r.open() && x.m.writes == 0 && x.asked.empty() && x.r.pick().who() != "0, 0, 3, 3, -1, 7");
+        CHECK(rankGo(x.r).enabled && rankGo(x.r).label == "この内容でエントリーし直す");
+        const int want = netCharOf(x.r.pick().c.chara, x.r.pick().c.shadow);
+        go(x); CHECK(x.r.running()); const double from = x.t;
+        while (x.r.running() && x.t < from + 20) { x.frame(); if (x.m.get<int32_t>(RankWorld::ENT) == 1) CHECK(x.m.writes == (x.regAt.empty() ? 0 : 1)); }   // エントリーしている間は書かない
+        CHECK(x.r.end() == E::Entered && x.r.swapping() && x.t - from < 4 && (x.asked == std::vector<int>{0x12, 0x12}) && x.presses == 2 && x.m.writes == 1);
+        CHECK(x.redraws == 1 && x.panel == want); CHECK((x.regAt == std::vector<int>{0, want}) && x.reg(0) == want && x.m.get<int32_t>(RankWorld::ENT) == 1);
+        const auto mine = x.r.pick().text(); x.sec(5); CHECK(x.saved == 0 && x.r.pick().text() == mine && x.asked.size() == 2);
+    }
+    {   // メインメニューからでも。取り消していれば、解除の問いは出ない
+        RankWorld x; make(x); change(x); x.go(1, 1); x.in.menu = true; x.sec(1); go(x); x.sec(6);
+        CHECK(x.r.end() == E::Entered && (x.asked == std::vector<int>{6, 0x12, 0x12}) && x.m.writes == 1 && x.panel == x.reg(0));
+        RankWorld y; make(y); y.m.set<int32_t>(RankWorld::ENT, 3); change(y); y.sec(0.1); go(y); y.sec(4);
+        CHECK(y.r.end() == E::Entered && !y.r.swapping() && y.asked.size() == 1 && y.m.writes == 1 && y.redraws == 1 && y.panel == y.reg(0));
+    }
+    {   // 相手が見つかったら、画面を閉じて何もしない。見つかっている間は始められない
+        RankWorld x; make(x); change(x); x.sec(0.1); x.in.others = true; x.frame(); CHECK(!x.r.open());
+        x.r.openPage(false); x.sec(0.1); CHECK(x.r.open() && !rankGo(x.r).enabled); go(x); x.sec(3); CHECK(x.asked.empty() && x.m.writes == 0 && x.presses == 0);
+        RankWorld y; make(y); change(y); y.sec(0.1); go(y); y.sec(0.2); y.in.others = true; y.sec(5); CHECK(y.r.end() == E::Stopped && y.asked.empty() && y.m.writes == 0 && y.presses == 0);
+        RankWorld z; make(z); z.m.set<int32_t>(RankWorld::ENT, 2); change(z); z.sec(0.1); go(z); z.sec(3); CHECK(z.r.open() && z.asked.empty() && z.m.writes == 0);
+    }
+    for (int how = 0; how < 5; ++how) {   // 途中でうまくいかないとき。取り消したあとなら、そう伝える
+        RankWorld x; make(x);
+        if (how == 0) x.answer = false;
+        if (how == 1) x.cancelName = "NETTSK_RankAskEntry";
+        if (how == 2) x.entryName = "NETTSK_RankAskReturnMode";
+        change(x); x.sec(0.1); go(x);
+        if (how == 3) { x.sec(0.2); x.in.held = 0x4000; x.frame(); }
+        if (how == 4) { while (x.m.get<int32_t>(RankWorld::ENT) == 1 && x.t < 60) x.frame(); x.sec(0.1); x.in.held = 0x4000; x.frame(); }
+        x.in.held = 0;
+        for (int i = 0; i < 1200 && x.r.running(); ++i) x.frame();
+        const bool cancelled = how == 2 || how == 4;
+        CHECK(x.r.phase() == P::Idle && x.r.end() == (how >= 3 ? E::Stopped : E::Failed) && x.r.swapping() == cancelled);
+        CHECK((x.r.notice().find("前のエントリーは解除しました") == 0) == cancelled && x.m.get<int32_t>(RankWorld::ENT) == (cancelled ? 3 : 1) && x.m.writes == (how == 2 ? 1 : 0));
+    }
+}
+
+TEST(rank_entry_pick_and_remember) {
+    using C = RankEntry::Change;
+    const int shadow[] = {22, 23, 24, 25, 26, 27, 28, 29, 30, 31, 10, 32, 12, 33, 34, 15, 16, 35, 36, 19, 20, 21};   // ゲームの表（0x1400FBE20）
+    for (int c = 0; c < kCharaCount; ++c) CHECK(netCharOf(c, true) == shadow[c] && netCharOf(c, false) == c);
+    CHECK(naviName(7) == "鳴上 悠" && naviName(0) == "久慈川 りせ" && naviName(6) == "山岸 風花" && naviName(19) == "？" && naviName(-1) == "？");
+    for (auto bad : {"", "1", "0, 0, 0, 0, 0", "22, 0, 0, 0, 0, 0", "0, 0, 32, 0, 0, 0", "0, 0, 0, -1, 0, 0", "0, 0, 0, 0, -2, 0", "0, 0, 0, 0, 0, 19", "0, 0, 0, 0, 0, x", "0, 0, 0, 0, 0, 0, 0", "999999, 0, 0, 0, 0, 0", "0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0", "0, 0, 0, 0, 0, 0, 2, 0, 0, 0, 0, 0", "0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 5, 0", "0, 0, 0, 0, 0, 0, 0, 0, -1, 0, 0, 0"}) CHECK(!RankPick::parse(bad));
+    CHECK(!RankPick::parse("10, 1, 0, 0, -1, 0")->c.shadow);
+    {   // はじめては、数えずに画面だけ出す。選んだ内容は保存する
+        RankWorld x; x.sec(10); CHECK(x.r.open() && !x.r.known() && x.m.writes == 0 && x.asked.empty());
+        CHECK(x.r.onKey(MenuKey::Right) == C::Pick && x.r.pick().c.chara == 1 && x.r.known());
+        x.r.onKey(MenuKey::Down); CHECK(x.r.onKey(MenuKey::Right) == C::Pick && x.r.pick().c.shadow);
+        x.r.onKey(MenuKey::Down); x.r.setColors(28); CHECK(x.r.onKey(MenuKey::Left) == C::Pick && x.r.pick().c.color == 27 && x.r.pick().c.persona == 27);
+        for (int i = 0; i < 3; ++i) x.r.onKey(MenuKey::Down);
+        CHECK(x.r.onKey(MenuKey::Right) == C::Pick && x.r.pick().navi == 8);
+        for (int i = 0; i < 7; ++i) x.r.onKey(MenuKey::Down);
+        CHECK(x.r.onKey(MenuKey::Left) == C::Auto && !x.r.autoOn());
+        x.r.onKey(MenuKey::Down); CHECK(x.r.onKey(MenuKey::Right) == C::None && x.r.onKey(MenuKey::Enter) == C::None && x.r.running());
+        x.sec(0.1); CHECK(x.reg(0) == 23 && x.reg(1) == 27 && x.reg(5) == 8);
+    }
+    {   // メインメニューでなければ、内容は変えられるが始められない
+        RankWorld x; x.in.on = false; x.r.setPick(RankPick::parse("0, 0, 0, 0, -1, 7")); x.go(6, 0x3F); x.sec(1);
+        x.r.openPage(false); x.sec(1); CHECK(x.r.open() && !rankGo(x.r).enabled);
+        CHECK(x.r.onKey(MenuKey::Enter) == C::None && x.r.open());
+        x.go(1, 1); x.in.menu = true; x.sec(1); CHECK(rankGo(x.r).enabled);
+    }
+    {   // ゲームのキャラ選択で決めた内容を覚える。画面で選び直した内容は、前の登録で上書きしない
+        RankWorld x; x.in.on = false; x.r.setPick(RankPick::parse("5, 0, 0, 0, -1, 7"));
+        const int v[] = {22, 27, 1, 0, 15, 7};
+        for (int i = 0; i < 6; ++i) x.m.set<int32_t>(RankWorld::NET + 0x2F4 + 4 * i, v[i]);
+        x.sec(1); CHECK(x.saved == 0);
+        x.go(4, 0x1C, 7); x.sec(1); CHECK(x.saved == 1 && x.r.pick().who() == "0, 1, 27, 0, 15, 7");
+        x.r.openPage(false); x.r.onKey(MenuKey::Up); x.r.onKey(MenuKey::Right); x.r.close(); const auto mine = x.r.pick().text();
+        x.sec(1); CHECK(x.saved == 1 && x.r.pick().text() == mine);
+        x.m.set<int32_t>(RankWorld::NET + 0x2F4, 99); x.sec(1); CHECK(x.saved == 1);      // おかしな値は覚えない
+        x.m.set<int32_t>(RankWorld::NET + 0x2F4, 3); x.sec(1); CHECK(x.saved == 2 && x.r.pick().c.chara == 3 && !x.r.pick().c.shadow && x.m.writes == 0);
+    }
+    const auto c = OnlineConfig::fromIni(Ini::parse("[online]\nrank_entry=true\nrank_pick=0, 1, 27, 0, 15, 7\n"), nullptr);
+    CHECK(c.rankEntry && RankPick::parse(c.rankPick) && !OnlineConfig::fromIni(Ini::parse(""), nullptr).rankEntry);
+}
+
+TEST(rank_entry_search_conditions) {
+    using C = RankEntry::Change; using E = RankEntry::End; using V = std::array<int, 6>;
+    auto down = [](RankWorld& x, int n) { for (int i = 0; i < n; ++i) x.r.onKey(MenuKey::Down); };
+    auto top = [](RankWorld& x) { x.r.openPage(false); x.r.onKey(MenuKey::Down); };   // 「エントリーする」の次は、先頭の行
+    {   // 前の版の設定（6 個だけ）も読める。条件はゲームの初めの値
+        const auto old = RankPick::parse("4, 1, 8, 7, -1, 10");
+        CHECK(old && old->cond == (V{0, 0, 1, 0, 0, 0}) && RankPick::parse("4, 1, 8, 7, -1, 10, 1, 1, 2, 2, 4, 1")->cond == (V{1, 1, 2, 2, 4, 1}));
+    }
+    {   // 画面で選んだ条件でエントリーする。並びはゲームの画面と同じ
+        RankWorld x; x.in.on = false; x.r.setPick(RankPick::parse("0, 0, 0, 0, -1, 7")); x.sec(1); top(x); x.sec(0.1);
+        const auto w = x.r.window();
+        CHECK(w.rows[6].kind == UiRow::Kind::Section && w.rows[7].label == "エントリー形式" && w.rows[8].label == "エリア" && w.rows[9].label == "通信速度" && w.rows[10].label == "段位" && w.rows[11].label == "PSR" && w.rows[12].label == "試合完遂率");
+        CHECK(w.rows[7].value == "ポップアップで連絡" && w.rows[10].value == "自分と同じくらいの段位");
+        down(x, 6); CHECK(x.r.onKey(MenuKey::Right) == C::Pick && x.r.pick().cond[0] == 1 && x.r.window().rows[7].value == "クイック");
+        down(x, 2); CHECK(x.r.onKey(MenuKey::Left) == C::Pick && x.r.pick().cond[4] == 4 && x.r.window().rows[9].value == "アンテナ 4 のみ");
+        down(x, 1); CHECK(x.r.onKey(MenuKey::K7) == C::Pick && x.r.pick().cond[2] == 0);
+        CHECK(x.conds() == (V{2, 4, 7, 9, 12, 17}) && x.m.writes == 0);   // 選んだだけでは書かない
+        down(x, 4); CHECK(rankGo(x.r).selected); x.r.onKey(MenuKey::Enter); x.sec(4);
+        CHECK(x.r.end() == E::Entered && x.conds() == (V{3, 4, 6, 9, 16, 17}) && x.m.writes == 2);
+        const auto mine = x.r.pick().text(); x.sec(2); CHECK(x.saved == 0 && x.r.pick().text() == mine);
+    }
+    {   // ゲームが起動のたびに戻す初めの値では、覚えた条件を消さない。ゲームの画面で変えたら覚える
+        RankWorld x; x.in.on = false; x.r.setPick(RankPick::parse("0, 0, 0, 0, -1, 7, 0, 0, 0, 0, 2, 0"));
+        for (int i = 0; i < 6; ++i) x.m.set<int32_t>(RankWorld::NET + 0x2F4 + 4 * i, i == 4 ? -1 : i == 5 ? 7 : 0);
+        x.go(4, 0x1C, 7); x.sec(1); CHECK(x.saved == 0 && x.r.pick().cond == (V{0, 0, 0, 0, 2, 0}));
+        x.go(4, 0x21, 9); x.sec(0.5); x.conds({2, 4, 8, 9, 12, 17}); x.go(4, 0x1C, 7); x.sec(0.5);
+        CHECK(x.saved == 1 && x.r.pick().cond == (V{0, 0, 2, 0, 0, 0}));
+        x.go(0, 0); x.sec(0.2); x.conds({2, 4, 7, 9, 12, 17}); x.go(4, 0x1C, 7); x.sec(1);   // つなぎ直して戻っても、消さない
+        CHECK(x.saved == 1 && x.r.pick().cond == (V{0, 0, 2, 0, 0, 0}) && x.m.writes == 0);
+    }
+    {   // 知らない番号が入っていたら、何も書かずにやめる
+        RankWorld x; x.r.setPick(RankPick::parse("0, 0, 0, 0, -1, 7")); x.conds({2, 4, 5, 9, 12, 17}); x.sec(8);
+        CHECK(x.r.end() == E::Failed && x.m.writes == 0 && x.asked.empty());
+    }
+}
+
 TEST(tools_hud_bgm_graphics) {
     ColorGame g;
     Controller c = makeController(g, nullptr);
@@ -4160,6 +4564,35 @@ struct FakeNet {
     } end[2];
     FakeNet() { for (int i = 0; i < 2; ++i) { end[i].net = this; end[i].id = 0x0110000100000010ull + static_cast<uint64_t>(i); } }
 };
+
+TEST(share_limits) {
+    // 1 通の大きさ
+    CHECK(shareSizeOk(1) && shareSizeOk(2048) && !shareSizeOk(2049) && !shareSizeOk(0) && !shareSizeOk(-1) && !shareSizeOk(1ll << 32));
+    FakeNet n;
+    Share b;
+    ShareLook lb;
+    lb.chara = 5; lb.color = 3;
+    const uint64_t A = n.end[0].id, stranger = 0x0110000100000099ull;
+    double t = 0;
+    auto drain = [&](uint64_t peer) { do { b.tick(t, n.end[1], peer, &lb, -1); t += 1.0 / 60; } while (!n.end[1].box.empty()); };
+    auto put = [&](int type, const std::string& body, uint64_t from) {
+        std::string m("P4IM\x01", 5);
+        m += static_cast<char>(type); m += static_cast<char>(body.size() & 255); m += static_cast<char>(body.size() >> 8);
+        n.end[1].box.push_back({from, m + body});
+    };
+    auto song = [&](int id, uint64_t from) { put(5, std::string{static_cast<char>(id), 0}, from); };
+    // 頭と長さは正しくても、大きすぎる 1 通は使わない
+    song(4, A); put(5, std::string(2041, '\x05'), A); put(1, std::string(60000, 'x'), A); drain(A);
+    CHECK(b.peerBgm() == 4 && !b.connected());
+    // 1 試合に読むのは 2000 通まで（ここまでに 3 通）。ほかの人からのものは数えないし、使わない
+    for (int i = 0; i < 2500; ++i) song(9, stranger);
+    drain(A); CHECK(b.peerBgm() == 4);
+    for (int i = 3; i < 1999; ++i) song(5, A);
+    song(6, A); drain(A); CHECK(b.peerBgm() == 6);           // ちょうど 2000 通目
+    song(7, A); drain(A); CHECK(b.peerBgm() == 6);           // 2001 通目からは読まない
+    put(1, "", A); drain(A); CHECK(!b.connected());
+    b.reset(); song(8, A); drain(A); CHECK(b.peerBgm() == 8);  // 次の試合では、また読む
+}
 
 TEST(share_protocol) {
     FakeNet n;
@@ -5731,9 +6164,9 @@ TEST(i18n_everything_translated) {
 }
 
 // ---------------------------------------------------------------- 新しい版の確認
-static std::string releaseJson(const std::string& tag, const std::string& extra = "", const std::string& name = "d3d9.dll", const std::string& at = "https://github.com/agoeater/P4U2-Improvement-Mod/releases/download/") {
+static std::string releaseJson(const std::string& tag) {
     return "{\"tag_name\":\"" + tag + "\",\"draft\":false,\"body\":\"a \\\"b\\\" \\u3042\\n[]{}\",\"author\":{\"id\":-1.5e3,\"x\":null},\"assets\":[{\"name\":\"other.zip\",\"size\":5000,\"digest\":null,\"browser_download_url\":\"https://x/\"},"
-           "{\"name\":\"" + name + "\",\"size\":1304064,\"digest\":\"sha256:" + std::string(64, 'A') + "\",\"browser_download_url\":\"" + at + tag + "/d3d9.dll\"}]" + extra + "}";
+           "{\"name\":\"d3d9.dll\",\"size\":1304064,\"digest\":\"sha256:x\",\"browser_download_url\":\"https://x/d3d9.dll\"}]}";
 }
 TEST(hitbox_layers) {
     std::vector<ScreenRect> v;
@@ -5807,17 +6240,14 @@ TEST(update_versions) {
     auto newer = [](const char* a, const char* b) { return newerThan(*parseVersion(a), *parseVersion(b)); };
     CHECK(newer("v19", "18") && newer("18", "18-test2") && newer("18.1", "18") && newer("19-test", "18") && !newer("17", "18-test2") && !newer("18", "18") && !newer("9", "18") && !newer("18-test2", "18"));
     for (auto bad : {"", "v", "vv1", "18beta", "18.", "18-", "12345", "-1", "1.2.3", "../18"}) CHECK(!parseVersion(bad));
+    for (auto v : {"19", "19.2", "", "19/../x", "https://evil.example/", "19-test"}) CHECK(updatePageUrl(v).rfind("https://github.com/agoeater/P4U2-Improvement-Mod/releases", 0) == 0);  // 返事に何が書いてあっても、開くのはここだけ
     CHECK(updatePageUrl("19") == std::string(kUpdatePage) + "/tag/v19" && updatePageUrl("19/../x") == kUpdatePage);
-    CHECK(sha256Hex("") == "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855");
-    CHECK(sha256Hex("abc") == "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad");
-    CHECK(sha256Hex("abcdbcdecdefdefgefghfghighijhijkijkljklmklmnlmnomnopnopq") == "248d6a61d20638b8e5c026930c3e6039a33ce45964ff2167f6ecedd419db06c1");
-    CHECK(sha256Hex(std::string(1000000, 'a')) == "cdc76e5c9914fb9281a1c7e284d73e67f1809a48a497200e046d39ccc7112cd0");
 }
 TEST(update_pick_release) {
     bool ok = false;
     auto pick = [&](const std::string& j, const char* now = "18") { return pickUpdate(j, now, &ok); };
     auto r = pick("[" + releaseJson("v18") + "," + releaseJson("v20") + "," + releaseJson("v19") + "]");
-    CHECK(ok && r && r->version == "20" && r->url.size() > 20 && r->sha256 == std::string(64, 'a') && r->size == 1304064);
+    CHECK(ok && r && r->version == "20");
     CHECK(!pick("[" + releaseJson("v18") + "," + releaseJson("v17") + "]") && ok);
     CHECK(!pick("[]") && ok);
     CHECK(pick("[" + releaseJson("v18") + "]", "18-test3") && ok);                          // 試しの版からは、同じ番号の正式な版へ
@@ -5825,20 +6255,12 @@ TEST(update_pick_release) {
     std::string draft = releaseJson("v19");
     draft.replace(draft.find("\"draft\":false"), 13, "\"draft\":true");
     CHECK(!pick("[" + draft + "]") && ok);
-    // 知らせるだけで、自動では入れ替えないもの: DLL が無い・場所が違う・SHA-256 が無い
-    r = pick("[" + releaseJson("v19", "", "a.zip") + "]"); CHECK(r && r->url.empty());
-    r = pick("[" + releaseJson("v19", "", "d3d9.dll", "https://evil.example/") + "]"); CHECK(r && r->url.empty());
-    r = pick("[" + releaseJson("v19", "", "d3d9.dll", "http://github.com/agoeater/P4U2-Improvement-Mod/releases/download/") + "]"); CHECK(r && r->url.empty());
-    std::string nodigest = releaseJson("v19");
-    nodigest.replace(nodigest.find("sha256:"), 7, "md5:   ");
-    r = pick("[" + nodigest + "]"); CHECK(r && r->url.empty());
     // こわれた返事
     const std::string good = "[" + releaseJson("v19") + "]";
     for (size_t n = 0; n < good.size(); n += 3) { CHECK(!pick(good.substr(0, n)) && !ok); }
     CHECK(!pick("{\"message\":\"API rate limit exceeded\"}") && !ok);
     CHECK(!pick(std::string(100000, '[')) && !ok);
     CHECK(!pick(good + "x") && !ok);
-    CHECK(modDllVersion("").empty() && modDllVersion("MZ").empty() && modDllVersion("MZ" + std::string(5000, '\xff')).empty() && modDllVersion(std::string(5000, 'x')).empty());
 }
 struct MenuGame : ColorGame {  // オフラインのメインメニュー
     MenuGame() {
@@ -5850,9 +6272,55 @@ struct MenuGame : ColorGame {  // オフラインのメインメニュー
         m.set<int32_t>(INFO + 0xBD0, 0); m.set<int32_t>(INFO + 0xBD4, 0);
     }
 };
+TEST(rank_entry_in_the_tools) {
+    MenuGame g;
+    const std::string on = "[online]\n";
+    CHECK(g.ini.find(on) != std::string::npos);
+    g.ini.insert(g.ini.find(on) + on.size(), "rank_state = $main+0x150000\n");
+    g.m.set<int32_t>(g.MAIN + 0x150000, 0);
+    for (int i = 0; i < 0x320; i += 4) g.m.set<int32_t>(g.MATCH + i, 0);
+    for (int i = 0; i < 6; ++i) g.m.set<int32_t>(g.MATCH + 0xFC + 4 * i, std::array<int, 6>{2, 4, 7, 9, 12, 17}[i]);
+    auto c = makeController(g, nullptr);
+    double t = 0;
+    auto run = [&](double s) { for (const double e = t + s; t < e; t += 1.0 / 60) c.tick(g.m, t, 1920, 1080, &g.m); };
+    auto inis = [&] { std::string s; for (auto& i : c.takeToolIni()) if (i.section == "online") s += i.key + "=" + i.value + ";"; return s; };
+    run(1); inis();
+    c.onToolAction(Action::ToggleTools, g.m, &g.m);
+    auto row = [&](const char* label) {
+        for (int i = 0; i < 60; ++i) {
+            for (auto& r : c.toolsWindow().rows) if (r.selected && r.label == label) return true;
+            c.onToolKey(MenuKey::Down, g.m, &g.m);
+        }
+        return false;
+    };
+    CHECK(row("ランクマにエントリー"));
+    c.onToolKey(MenuKey::Right, g.m, &g.m); CHECK(inis() == "rank_entry=true;auto_login=true;");   // ログインも要るので、一緒に入れる
+    CHECK(row("自動ログイン")); c.onToolKey(MenuKey::Right, g.m, &g.m); CHECK(inis() == "auto_login=false;rank_entry=false;");
+    CHECK(row("ランクマにエントリー"));
+    c.onToolKey(MenuKey::Enter, g.m, &g.m);
+    CHECK(!c.toolsOpen() && c.rankEntry().open() && c.anyMenuOpen());
+    c.onRankKey(MenuKey::Right); CHECK(inis() == "rank_pick=1, 0, 0, 0, -1, 7, 0, 0, 1, 0, 0, 0;");
+    c.switchMenu(g.m); CHECK(c.toolsOpen() && !c.rankEntry().open());
+    CHECK(row("ランクマにエントリー")); c.onToolKey(MenuKey::Left, g.m, &g.m); c.onToolAction(Action::ToggleTools, g.m, &g.m); CHECK(!c.anyMenuOpen());
+    // 自動ログイン → 画面 → エントリー
+    run(1); CHECK(c.autoLogin().take()); run(0.5); CHECK(!c.rankEntry().open());
+    g.m.set<int32_t>(g.MATCH, 1); g.m.set<int32_t>(g.MATCH + 4, 1); run(1);
+    CHECK(c.rankEntry().open() && !c.rankEntry().take());
+    const int before = g.m.writes;
+    run(5); CHECK(!c.anyMenuOpen() && c.rankEntry().take() == RankEntry::kOpenMenu && g.m.writes == before + 1);
+    c.onToolAction(Action::ToggleTools, g.m, &g.m); run(0.1); CHECK(c.rankEntry().end() == RankEntry::End::Stopped);   // 途中でメニューを開いたらやめる
+    c.onToolAction(Action::ToggleTools, g.m, &g.m); run(0.1);
+    // ランクマッチのメニューでは、HOME でこの画面が開く。モードがオンラインのままでも閉じない
+    g.m.set<int32_t>(g.MATCH, 4); g.m.set<int32_t>(g.MATCH + 4, 0x1C); g.m.set<int32_t>(g.MATCH + 0xDC, 7); g.m.set<int32_t>(g.MATCH + 0x1C, 1); run(0.1);
+    CHECK(c.rankEntry().atRankMenu() && !c.quickReady());
+    c.toggleCharMenu(g.m); run(0.5); CHECK(c.rankEntry().open() && !c.scene().menuOpen());
+    c.toggleCharMenu(g.m); CHECK(!c.anyMenuOpen());
+    c.switchMenu(g.m); CHECK(c.rankEntry().open()); c.toggleCharMenu(g.m);
+    g.m.set<int32_t>(g.MATCH + 4, 0x25); run(0.1); CHECK(!c.rankEntry().atRankMenu()); c.toggleCharMenu(g.m); CHECK(!c.rankEntry().open());
+}
 TEST(update_prompt) {
     UpdateInfo info;
-    info.version = "99"; info.url = "https://x/"; info.sha256 = std::string(64, 'a'); info.size = 5000;
+    info.version = "99";
     struct Run {
         MenuGame g;
         std::unique_ptr<Controller> c;
@@ -5862,7 +6330,7 @@ TEST(update_prompt) {
             c = std::make_unique<Controller>(makeController(g, nullptr));
         }
         void run(int k) { for (int i = 0; i < k; ++i, t += 1.0 / 60) c->tick(g.m, t, 1920, 1080, &g.m); }
-        void key(MenuKey k) { c->onUpdateKey(k, g.m, &g.m); }
+        void key(MenuKey k) { c->onUpdateKey(k); }
         std::string selected() { for (auto& r : c->updateWindow().rows) if (r.selected) return r.label; return ""; }
         void go(const char* label) { for (int i = 0; i < 10 && selected() != label; ++i) key(MenuKey::Down); CHECK(selected() == label); }
     };
@@ -5884,15 +6352,9 @@ TEST(update_prompt) {
         goRow(*x.c, x.g.m, "アップデート");
         x.c->onToolKey(MenuKey::Enter, x.g.m, &x.g.m);
         CHECK(x.c->updateOpen() && !x.c->toolsOpen());
-        x.go("アップデートする"); x.key(MenuKey::Enter);
-        CHECK(x.c->takeUpdateRequest() == UpdateRequest::Install && x.c->takeUpdateRequest() == UpdateRequest::None);
-        x.c->setUpdate(UpdateStage::Loading); x.c->setUpdatePercent(40); x.run(20);
-        bool seen = false;
-        for (auto& r : x.c->updateWindow().rows) seen |= r.value == "40%";
-        CHECK(seen);
-        x.c->setUpdate(UpdateStage::Done, info); x.run(20);
-        x.go("今すぐ再起動する"); x.key(MenuKey::Enter);
-        CHECK(x.c->consumeRestart() && !x.c->updateOpen());
+        for (auto& r : x.c->updateWindow().rows) CHECK(r.label != "アップデートする");      // mod は入れ替えない
+        x.go("公開ページをブラウザで開く"); x.key(MenuKey::Enter);
+        CHECK(x.c->takeUpdateRequest() == UpdateRequest::Page && x.c->takeUpdateRequest() == UpdateRequest::None);
     }
     {
         Run x;                                       // この版は聞かない
@@ -5917,8 +6379,6 @@ TEST(update_prompt) {
         change(x.g.m); x.run(200);
         x.c->setUpdate(UpdateStage::Found, info); x.run(200);
         CHECK(!x.c->updateOpen());
-        x.c->setUpdate(UpdateStage::Done, info); x.run(100);
-        CHECK(!x.c->updateOpen());
     };
     quiet([](FakeMemory& m) { m.set<int32_t>(FakeGame::MATCH, 7); });                    // オンラインの部屋
     quiet([](FakeMemory& m) { m.set<int32_t>(FakeGame::MATCH + 0x2D4, 1); });            // 対戦中
@@ -5934,7 +6394,7 @@ TEST(update_prompt) {
         LangScope s(l);
         Run x;
         x.run(5);
-        for (auto st : {UpdateStage::Idle, UpdateStage::Checking, UpdateStage::Latest, UpdateStage::Found, UpdateStage::Loading, UpdateStage::Done, UpdateStage::CheckFailed, UpdateStage::InstallFailed}) {
+        for (auto st : {UpdateStage::Idle, UpdateStage::Checking, UpdateStage::Latest, UpdateStage::Found, UpdateStage::CheckFailed}) {
             x.c->onToolAction(Action::ToggleTools, x.g.m, &x.g.m);
             x.c->setUpdate(st, info); x.run(20);
             goRow(*x.c, x.g.m, tr("アップデート"));
@@ -6043,13 +6503,18 @@ TEST(default_settings) {
         const Ini own = Ini::parse(text);
         CHECK(text.find("$main") == std::string::npos);
         for (const char* k : {"panel", "hitboxes", "net", "tools", "pad_step"}) CHECK(own.has("keys", k) && own.get("keys", k) == def.get("keys", k));
-        for (auto [a, b] : {std::pair{"general", "ui_accent"}, {"general", "chain_d3d9"}, {"hitbox", "show_push"}, {"colors", "hit_edge"}, {"dummy", "player"}, {"online", "log"}, {"mode", "overlay_allowed"}, {"general", "language"}})
-            CHECK((own.has(a, b) || std::string(b) == "chain_d3d9") && own.get(a, b) == def.get(a, b));
+        for (auto [a, b] : {std::pair{"general", "ui_accent"}, {"hitbox", "show_push"}, {"colors", "hit_edge"}, {"dummy", "player"}, {"online", "log"}, {"mode", "overlay_allowed"}, {"general", "language"}})
+            CHECK(own.has(a, b) && own.get(a, b) == def.get(a, b));
         Ini all = def;
         all.overlay(own);
         std::vector<std::string> w2;
         Settings::fromIni(all, &w2); GameLayout::fromIni(all, &w2);
         CHECK(w2.empty());
+    }
+    {   // ひな形にある項目は、全部変えられる
+        std::vector<std::string> no;
+        const Ini own = Ini::parse(iniTemplate());
+        CHECK(userSettings(own, &no).sections() == own.sections() && no.empty());
     }
     // 重ね方: 書いてある値だけが変わり、空の値は初めの値のまま
     Ini all = def;
@@ -6060,6 +6525,62 @@ TEST(default_settings) {
     FakeMemory m;
     for (int i = 0; i < 100; ++i) c.tick(m, i / 60.0, 1920, 1080, &m);
     CHECK(!c.perm().overlay && !c.perm().trainingWrites && !c.perm().replayWrites && c.rects().empty());
+}
+
+// p4u2im.ini から変えられるのは、ふつうの設定だけ。ゲームの中の場所や、オンラインの見分け方は変えられない
+TEST(user_ini_cannot_change_internals) {
+    const Ini def = defaultIni();
+    // 初めの値のうち、使う人が変えてよいもののほかは、何を書いても変わらない
+    std::set<std::pair<std::string, std::string>> user;
+    for (Lang l : {Lang::Ja, Lang::En}) { LangScope scope(l); const Ini t = Ini::parse(iniTemplate()); for (auto& [s, kv] : t.sections()) for (auto& [k, v] : kv) user.insert({s, k}); }
+    for (const char* k : {"enabled", "bgm_live"}) user.insert({"tools", k});
+    for (const char* k : {"pixels_per_unit", "offset_x", "offset_y", "boxes_face_left", "box_y_down"}) user.insert({"hitbox", k});
+    user.insert({"online", "flow_log"});
+    Ini evil;
+    int locked = 0;
+    for (auto& [s, kv] : def.sections()) for (auto& [k, v] : kv) if (!user.count({s, k})) { evil.set(s, k, "0x1234"); ++locked; }
+    CHECK(locked > 150);
+    std::vector<std::string> no;
+    CHECK(userSettings(evil, &no).sections().empty() && static_cast<int>(no.size()) == locked);
+    // 大文字・空白・同じ見出しを何度も書いても同じ。初めの値に無い内部の項目や、知らない項目も使わない
+    const Ini tricky = Ini::parse("[MODE]\n Address = $main+0x1\nONLINE_FLAG = $main+0x1\ntraining = 4\n[dummy]\nplay_state = $main+0x1\nPLAY_VALUE = 7\nplayer = 1\n[mode]\naddress = 0x7FF600001000\n"
+                                  "[general]\nchain_d3d9 = C:\\x\\evil.dll\nany_version = true\n[scene]\nvs_skip_auto_modes = 4\n[nothing]\na = b\n[keys]\npanel = F12\n[hitbox]\npos_scale = 9\n");
+    no.clear();
+    Ini all = def;
+    all.overlay(userSettings(tricky, &no));
+    CHECK(all.get("dummy", "player") == "1" && all.get("keys", "panel") == "F12" && no.size() == 10);
+    Ini want = def;
+    want.set("dummy", "player", "1"); want.set("keys", "panel", "F12");
+    CHECK(all.sections() == want.sections());
+    // 使われる場所は、設定に何が書いてあっても初めのまま
+    auto places = [](const Ini& i) {
+        const auto s = Settings::fromIni(i, nullptr);
+        const auto l = GameLayout::fromIni(i, nullptr);
+        std::string t;
+        for (auto* a : {&s.dummy.playState, &s.dummy.playSlot, &s.dummy.recordData, &s.tools.pauseFlag, &s.tools.stateManager, &s.tools.hudFlag, &s.tools.padSlots, &s.online.match, &s.online.session,
+                        &s.scene.info, &s.scene.net, &s.scene.vsCtr, &s.scene.tasks, &s.replay.manager, &s.color.textures, &s.color.banks, &l.players.p1, &l.players.p2}) t += a->str() + ";";
+        return t + std::to_string(s.dummy.playValue);
+    };
+    CHECK(places(all) == places(def) && places(all).find("invalid") == std::string::npos);
+    // 前の形の、全部の項目が書いてある ini は、値が同じなら黙って読む
+    no.clear();
+    userSettings(def, &no);
+    CHECK(no.empty());
+    // オンラインの試合では、ini に何を書いても判定は出ない
+    for (const char* text : {"[mode]\noverlay_allowed = online, training\n", "[mode]\noverlay_allowed = online\ntraining = 4\nonline = 99\nonline_flag = $main+0x1\n[online]\nmatch = $main+0x1\n"}) {
+        Ini i = def;
+        i.overlay(userSettings(Ini::parse(text)));
+        const auto g = Settings::fromIni(i, nullptr).gate;
+        CHECK(std::count(g.overlayAllowed.begin(), g.overlayAllowed.end(), ModeCategory::Online) == 0 && g.modes.classify(4) == ModeCategory::Online);
+    }
+    // ゲーム中の画面が書き込む項目は、次の起動でも読める
+    std::string kept = "[dummy]\n";
+    for (auto& [k, v] : DummyMenu::iniValues(DummyConfig{})) kept += k + " = 1\n";
+    kept += "[scene]\nquick_last = 1\nstages_owned = 1\ncolors_owned = 1\n[update]\nskip = 1\n[online]\nbgm = 1\nbgm_file = 1\ntrain_values = 1\nrank_pick = 1\nauto_login = 1\nrank_entry = 1\ninput_delay = 1\nrematch = 1\ntrain_set = 1\njoin_notice = 1\nroom_mods = 1\ngraph = 1\nshare = 1\ncard_skip = 1\n"
+            "[tools]\nbgm_owned = 1\ntraining_bgm_file = 1\npractice_delay = 1\nframe_stop = 1\n[hitbox]\nline = 1\nfill = 1\nshow_throw = 1\n[color]\nuse = 1\nonline = 1\n[graphics]\nvsync = 1\n[input]\nshow = 1\n[replay]\nside = 1\n[general]\nlanguage = 1\n[keys]\npad_step = 1\n";
+    no.clear();
+    userSettings(Ini::parse(kept), &no);
+    CHECK(no.empty());
 }
 
 TEST(preview_make_rejects_garbage) {
@@ -6095,8 +6616,9 @@ static int checkIni(const char* path) {
     std::stringstream ss;
     ss << f.rdbuf();
     Ini ini = defaultIni();
-    ini.overlay(Ini::parse(ss.str()));
-    std::vector<std::string> w;
+    std::vector<std::string> w, no;
+    ini.overlay(userSettings(Ini::parse(ss.str()), &no));
+    for (auto& x : no) std::printf("使わない項目: %s\n", x.c_str());
     const Settings s = Settings::fromIni(ini, &w);
     const GameLayout l = GameLayout::fromIni(ini, &w);
     for (auto& x : w) std::printf("警告: %s\n", x.c_str());
@@ -6114,7 +6636,7 @@ static int convertIni(const char* from, const char* to) {
     std::ifstream f(from, std::ios::binary);
     std::stringstream ss;
     ss << f.rdbuf();
-    const Ini def = defaultIni(), old = Ini::parse(ss.str());
+    const Ini def = defaultIni(), old = userSettings(Ini::parse(ss.str()));
     std::string text = iniTemplate();
     for (auto& [s, kv] : old.sections())
         for (auto& [k, v] : kv) {

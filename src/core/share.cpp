@@ -41,7 +41,7 @@ void Share::reset() {
 }
 
 void Share::handle(const std::string& b, double) {
-    if (b.size() < 8 || std::memcmp(b.data(), kMagic, 4) != 0 || get<uint8_t>(b, 4) != kVersion || get<uint16_t>(b, 6) != b.size() - 8) return;
+    if (!shareSizeOk(static_cast<int64_t>(b.size())) || b.size() < 8 || std::memcmp(b.data(), kMagic, 4) != 0 || get<uint8_t>(b, 4) != kVersion || get<uint16_t>(b, 6) != b.size() - 8) return;
     const size_t n = b.size() - 8;
     switch (get<uint8_t>(b, 5)) {
         case kHello:  // 相手が始め直したときも来るので、もう一度全部送る

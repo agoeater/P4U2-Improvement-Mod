@@ -189,6 +189,8 @@ GameLayout GameLayout::fromIni(const Ini& ini, std::vector<std::string>* w) {
     B.y = fieldFrom(ini, "boxes", "y", w);
     B.w = fieldFrom(ini, "boxes", "w", w);
     B.h = fieldFrom(ini, "boxes", "h", w);
+    B.shiftX = fieldFrom(ini, "boxes", "shift_x", w);
+    B.shiftY = fieldFrom(ini, "boxes", "shift_y", w);
     B.maxBoxes = static_cast<int>(ini.getInt("boxes", "max_boxes", 64));
     if (B.maxBoxes < 1 || B.maxBoxes > 512) B.maxBoxes = 64;
     if (B.stride <= 0 || B.stride > 0x1000) {
@@ -224,6 +226,8 @@ std::vector<Box> GameReader::readBoxList(const IMemory& mem, uint64_t base, cons
     auto n = count.read(mem, base);
     if (!n || *n <= 0) return out;
     const int cnt = static_cast<int>(*n);
+    auto shift = [&](const FieldSpec& f) { const auto v = f.valid ? f.read(mem, base) : std::nullopt; return v && std::fabs(*v) < 5000 ? *v : 0.0; };
+    const double dx = shift(L_.boxes.shiftX), dy = shift(L_.boxes.shiftY);
     if (cnt > L_.boxes.maxBoxes) return out;  // 異常値（読む場所の間違い）なら描かない
     const uint64_t arr = readPtr(mem, base + static_cast<uint64_t>(ptr.offset));
     if (arr == 0) return out;
@@ -240,7 +244,7 @@ std::vector<Box> GameReader::readBoxList(const IMemory& mem, uint64_t base, cons
         auto w = B.w.read(mem, boxAddr), h = B.h.read(mem, boxAddr);
         if (!x || !y || !w || !h) continue;
         if (!std::isfinite(*x) || !std::isfinite(*y) || !std::isfinite(*w) || !std::isfinite(*h)) continue;
-        out.push_back(Box{kind, *x, *y, *w, *h});
+        out.push_back(Box{kind, *x + dx, *y + dy, *w, *h});
     }
     return out;
 }

@@ -306,6 +306,32 @@ int wmain(int argc, wchar_t** argv) {
         drawNetGraph(o, oc.net(), w, h, s);
         drawJoins(o, {{"Player123", 45, false, false, true, 0}, {"\xE7\x95\xAA\xE9\x95\xB7", -1, false, false, false, 0}, {"", 230, true, false, false, 0}}, 10, w, s, theme);
     });
+    {   // ランクマッチのエントリー
+        FakeMemory rm;
+        for (int i = 0; i < 0x320; i += 4) rm.set<int32_t>(0x150000000ull + i, 0);
+        rm.set<int32_t>(0x150000000ull, 1); rm.set<int32_t>(0x151000000ull, 0);
+        for (auto [o1, v] : {std::pair<int, int>{0xFC, 2}, {0x100, 4}, {0x104, 7}, {0x108, 9}, {0x10C, 12}, {0x110, 17}}) rm.set<int32_t>(0x150000000ull + o1, v);
+        RankEntry r;
+        r.setPick(RankPick::parse("0, 1, 27, 0, 15, 6"));
+        RankEntry::In in;
+        in.on = in.loggedIn = in.menu = true;
+        const RankEntry::Where at{AddrExpr::parse("0x150000000"), AddrExpr::parse("0x151000000"), {}, {}};
+        for (; in.now < 2; in.now += 0.1) r.tick(rm, &rm, at, in);
+        auto page = [&](const wchar_t* n) { shot(n, [&](int w, int h) { UiAnim a; a.shown = 1; drawMenu(o, r.window(), w, h, s, theme, a, 0.1f, &pd); }); };
+        page(L"rank_count.bmp");
+        in.menu = false; r.tick(rm, &rm, at, in);
+        page(L"rank_away.bmp");
+        in.menu = true; for (; in.now < 4; in.now += 0.1) r.tick(rm, &rm, at, in);
+        r.onKey(MenuKey::Enter);
+        in.scene = true; in.menu = in.on = false;
+        for (auto [o1, v] : {std::pair<int, int>{0, 4}, {4, 0x1C}, {0xDC, 7}, {0x1C, 1}}) rm.set<int32_t>(0x150000000ull + o1, v);
+        rm.set<int32_t>(0x151000000ull, 1);
+        RankEntry e;
+        e.setPick(RankPick::parse("0, 1, 27, 0, 15, 6"));
+        e.openPage(true); e.tick(rm, &rm, at, in);
+        shot(L"rank_again.bmp", [&](int w, int h) { UiAnim a; a.shown = 1; drawMenu(o, e.window(), w, h, s, theme, a, 0.1f, &pd); });
+        shot(L"rank_go.bmp", [&](int w, int) { drawNotice(o, r.notice(), 0, w, s, theme); });
+    }
     {   // 再戦（部屋に 2 人いる偽のメモリ）
         constexpr uint64_t R = 0x150000000ull, Q = 0x151000000ull;
         FakeMemory rm;
@@ -362,7 +388,7 @@ int wmain(int argc, wchar_t** argv) {
             "[dummy]\nplay_state=$main+0x5000\nplay_slot=$main+0x5004\nrecord_data=$main+0x8000\n"
             "[tools]\npause_flag=$main+0x3000\nstate_manager=$main+0x20000\npad_slots=$main+0x40C64\nowner_side=$main+0x404A4\nhud_flag=$main+0x3004\nbgm_live=true\n"
             "[scene]\ninfo=$main+0x40000\nselect=$main+0x50000\n[color]\ntextures=$main+0x60000\nbanks=$main+0x70000\n"
-            "[online]\ndata=$main+0x90000\nsession=$main+0xA0000\nmatch=$main+0xC0000\nbgm=88\n[input]\nbuffers=0x100\ncommands=0x200\nnames=236:0xAC\n[keys]\npad_save_state=0x2001000\npad_load_state=0x2004000\n");
+            "[online]\ndata=$main+0x90000\nsession=$main+0xA0000\nmatch=$main+0xC0000\nrank_state=$main+0xD0000\nauto_login=true\nrank_entry=true\nrank_pick=0, 1, 27, 0, 15, 6\nbgm=88\n[input]\nbuffers=0x100\ncommands=0x200\nnames=236:0xAC\n[keys]\npad_save_state=0x2001000\npad_load_state=0x2004000\n");
         t.set<int32_t>(M + 0x40C64, 0); t.set<int32_t>(M + 0x40C68, 1); t.set<int32_t>(M + 0x404A4, 0); t.set<uint32_t>(M + 0x3004, 0);
         t.set<int32_t>(M + 0x40000 + 0x4AC, 88); t.set<int32_t>(M + 0x50000 + 0x740, 2); t.set<int32_t>(M + 0x50000 + 0x4CC, 88); t.set<int32_t>(M + 0x50000 + 0x4D0, 16);
         t.set<int32_t>(M + 0x40000 + 0x454, 0); t.set<int32_t>(M + 0x40000 + 0x460, 2); t.set<int32_t>(M + 0x40000 + 0x464, 2);
@@ -448,23 +474,18 @@ int wmain(int argc, wchar_t** argv) {
         // 新しい版のお知らせ
         UpdateInfo up;
         up.version = "19";
-        up.url = "x";
         for (int i = 0; i < 40 && !mc.updateOpen(); ++i) {
             for (auto& r : mc.toolsWindow().rows) if (r.selected && r.label == tr("アップデート")) { mc.onToolKey(MenuKey::Enter, t, &t); break; }
             if (!mc.updateOpen()) mc.onToolKey(MenuKey::Down, t, &t);
         }
         auto updatePage = [&](const wchar_t* name, UpdateStage st) {
             mc.setUpdate(st, up);
-            mc.setUpdatePercent(63);
             shot(name, [&](int w, int h) { UiAnim a; a.shown = 1; drawMenu(o, mc.updateWindow(), w, h, s, theme, a, 0.1f); });
         };
         updatePage(L"update_found.bmp", UpdateStage::Found);
-        updatePage(L"update_loading.bmp", UpdateStage::Loading);
-        updatePage(L"update_done.bmp", UpdateStage::Done);
-        updatePage(L"update_failed.bmp", UpdateStage::InstallFailed);
         updatePage(L"update_checkfailed.bmp", UpdateStage::CheckFailed);
-        mc.onUpdateKey(MenuKey::Backspace, t, &t);
-        for (int i = 0; i < 30 && mc.updateOpen(); ++i) { mc.tick(t, 13 + i / 60.0, W, H, &t); mc.onUpdateKey(MenuKey::Backspace, t, &t); }
+        mc.onUpdateKey(MenuKey::Backspace);
+        for (int i = 0; i < 30 && mc.updateOpen(); ++i) { mc.tick(t, 13 + i / 60.0, W, H, &t); mc.onUpdateKey(MenuKey::Backspace); }
         mc.setUpdate(UpdateStage::Found, up);
         mc.onToolAction(Action::ToggleTools, t, &t);
         menuPage(L"anywhere.bmp");

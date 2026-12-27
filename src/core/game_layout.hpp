@@ -43,6 +43,7 @@ struct BoxLayout {
     int64_t stride = 0x14;
     FieldSpec x, y, w, h;   // 判定 1 個の中のフィールド（判定の先頭から）
     int maxBoxes = 64;
+    FieldSpec shiftX, shiftY;  // 絵のずらし量（判定と同じ単位）。ゲームは絵と四角の両方に足す（千枝の 236A/B など）
 };
 
 struct PlayerLayout {

@@ -27,7 +27,7 @@ game folder. It draws extra information and menus on top of the game.
 | Practice input delay: delay your own inputs by 1 to 6 frames to get used to online play | Training |
 | Pause and frame step, save states (4), saving and editing dummy recordings | Training (pause and frame step also in replays) |
 | Rewind a replay and take control from any point | Offline replays |
-| Skip the versus screen with a button | Offline |
+| Skip the versus screen with a button | Offline modes and replays |
 | Skip the versus screen automatically, when both players have the mod and turned this on | Two-player Player Match rooms (off by default) |
 | Input delay from 0 to 6 frames instead of the game's fixed 3, when both players have the mod and picked a value | Two-player Player Match rooms (game default at first) |
 | "Rematch?" on the results screen: if both say yes, the mod goes through the room and character select for you | Two-player Player Match rooms (off by default) |
@@ -36,12 +36,17 @@ game folder. It draws extra information and menus on top of the game.
 | A short notice when someone joins the room during your match, with their name and ping | Player Match |
 | Jukebox: change the music, or add your own files | Offline modes and menus; "Match music" for online matches |
 | Custom palettes: edit colors in-game, export and load `.p4pl` files. Cut-ins (supers, Awakening, Instant Kill) use the same colors | Offline modes and online matches |
+| Log in to the network automatically after the game starts | Main menu (off by default) |
+| Enter ranked with a setup you chose (character, color, navigator, search conditions), at startup or from a menu. Change the setup and enter again without character select | Main menu and ranked menu (automatic entry off by default) |
 | History of your online grade, network color and PSR, plus ping and rollback | Online and menus |
 
 Hitboxes, frame data and the training tools are **turned off online**. Online, the mod changes the colors you see and the
 music you hear. Four more things work only in Player Match rooms with just two people, and only if both players turned
 them on: the versus screen skip, the input delay, rematches and the character values in online training. None of them work in
 ranked matches.
+
+Auto login and ranked entry only operate the menus for you. They do nothing during a match, and changing your setup stops
+being possible once an opponent is found.
 
 With an opponent who has the same mod, it also exchanges colors and the chosen in-game song. You can turn that off
 (`TAB` > "Sharing"). In Player Match rooms, it sends a tiny "I have this mod" message to everyone in the room, so that people
@@ -56,9 +61,10 @@ The menus are available in English, Japanese, Simplified Chinese, Korean, Portug
    You can also do it by hand: put `d3d9.dll` next to `P4U2.exe`.
 3. Start the game. If an info panel appears at the top left, it works. Press `TAB` for the tools.
 
-**Updates:** from v18 on, the mod looks up the newest version on GitHub when the game starts, and asks in the main menu
-whether to update. It downloads and replaces the file only if you choose "Update". You can turn the check off with
-`TAB` > "Update" > "Check at startup". If you have v17 or older, install the newest version by hand once.
+**Updates:** when the game starts, the mod looks up the newest version on GitHub, tells you in the main menu if there is one, and
+can open the release page in your browser. It never downloads or replaces files: install the new version by hand, as above.
+(v18 to v24 could update from inside the game. That was removed in v25 for security.) You can turn the check off with
+`TAB` > "Update" > "Check at startup".
 
 To remove it, run `uninstall.bat` or delete `d3d9.dll`. No original game file is changed.
 
@@ -99,14 +105,12 @@ To make the release zips, run `powershell -ExecutionPolicy Bypass -File tools\pa
 The core logic is covered by automated tests that run against fake game memory (`tests/test_core.cpp`). That does not
 prove that everything works in the real game. These parts still need testing there:
 
-- Practice input delay in training
 - Showing who in the room has the same mod
 - Sharing colors that were added by replacing game files
 - Taking over from an automatic rematch with Cancel
 - Choosing character values in online training, beyond the few sessions tried so far
 - Your opponent's shared colors on their cut-ins in online matches (offline cut-ins have been tested)
 - Exchanging songs between two players
-- Restarting the game from the menu
 - Starting training from the title screen or main menu as 2P (starting as 1P has been tested)
 - Input delay on slow connections, and settings other than 0 and 1 frame
 - Drawing on 16:10 monitors: tested only with generated pictures (21:9 has been confirmed)
@@ -126,7 +130,7 @@ Bug reports are very welcome. Please include `p4u2im.log` from the game folder.
 | Path | Contents |
 |---|---|
 | `src/core/` | Logic that does not depend on Windows: safety gate, hitboxes, frame data, dummy, palettes, sharing format, update check |
-| `src/win/` | The `d3d9.dll` proxy, hooks, drawing, input, music, Steam messages, update download |
+| `src/win/` | The `d3d9.dll` proxy, hooks, drawing, input, music, Steam messages, version check |
 | `tests/` | Automated tests |
 | `tools/` | Packaging script, preview tools, and a read-only script used to find addresses |
 | `release/` | The installer scripts and the readme files that go in the zip |

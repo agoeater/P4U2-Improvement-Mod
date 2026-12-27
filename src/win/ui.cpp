@@ -227,8 +227,8 @@ void drawMenu(Overlay& o, const UiWindow& w, int sw, int sh, float s, const UiTh
             }
             case UiRow::Kind::Button: {
                 const float bt = cy + 8 * s, bb = cy + h - 6 * s;
-                o.round(x + pad, bt, fr, bb, 6 * s, r.selected ? th.accent : 0xFF2C313C);
-                o.text(r.label, x + W / 2, (bt + bb) / 2, fit(o, r.label, 18 * s, true, fr - x - pad - 24 * s), true, r.selected ? kInk : kText, Align::Center);
+                o.round(x + pad, bt, fr, bb, 6 * s, r.selected && r.enabled ? th.accent : 0xFF2C313C);
+                o.text(r.label, x + W / 2, (bt + bb) / 2, fit(o, r.label, 18 * s, true, fr - x - pad - 24 * s), true, !r.enabled ? kOff : r.selected ? kInk : kText, Align::Center);
                 break;
             }
             case UiRow::Kind::Text:
@@ -303,11 +303,11 @@ void drawHitboxes(Overlay& o, const std::vector<ScreenRect>& rects, const std::v
         return {col.hurt, col.hurtEdge};
     };
     for (auto& r : rects)
-        if (const auto c = scaleAlpha(pick(r).first, r.spent ? 0 : col.fill); c >> 24) o.fill(r.left, r.top, r.right, r.bottom, c);
+        if (const auto c = scaleAlpha(pick(r).first, col.fill); c >> 24) o.fill(r.left, r.top, r.right, r.bottom, c);
     const float line = std::max(1.f, std::round(static_cast<float>(col.line) * s));
     for (auto& r : rects) {
         const float n = std::max(1.f, std::min(line, std::floor(std::min(r.right - r.left, r.bottom - r.top) / 2)));  // 小さい判定が枠だけにならないように
-        const auto c = scaleAlpha(pick(r).second, r.spent ? 45 : 100);
+        const auto c = pick(r).second;
         o.fill(r.left, r.top, r.right, r.top + n, c);
         o.fill(r.left, r.bottom - n, r.right, r.bottom, c);
         o.fill(r.left, r.top + n, r.left + n, r.bottom - n, c);

@@ -11,7 +11,6 @@ public:
     static Mod& instance();
 
     void loadSettings(const std::wstring& gameDir);  // 起動時（d3d9 を読む前）に 1 回
-    std::wstring chainD3d9() const;
 
     void onDeviceCreated(IDirect3DDevice9* dev);
     void onDeviceLost();

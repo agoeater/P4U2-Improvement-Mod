@@ -41,6 +41,7 @@ struct OnlineConfig {
     AddrExpr data;     // 自分の戦績
     AddrExpr session;  // 部屋の情報（自分と相手の番号・段位など）
     AddrExpr match;    // 対戦の状態
+    AddrExpr rankState;     // ランクマッチのエントリーの状態（0 = していない、1 = 待っている、3 = 取り消したあと）
     AddrExpr trainSetting;  // オンラインのトレーニングの「キャラクター個別設定」（0 通常、1 有効、2 1P だけ、3 2P だけ）
     AddrExpr ping;     // ゲームが 3 秒ごとに更新する ping とロールバック
     AddrExpr pending;  // 相手の入力がまだ届いていないフレームの一覧（ロールバックの量を毎フレーム数える）
@@ -56,6 +57,9 @@ struct OnlineConfig {
     bool trainSet = false;  // オンラインのトレーニングの個別設定の値を選ぶか。使う条件は train_set.hpp
     TrainValues trainValues = trainNone();
     bool joinNotice = true;  // 対戦中に誰かが部屋へ入ってきたら知らせるか（プレイヤーマッチだけ。join_notice.hpp）
+    bool autoLogin = false;  // 起動したあと、メインメニューで自動でログインするか（auto_login.hpp）
+    bool rankEntry = false;  // 自動ログインのあと、ランクマッチに自動でエントリーするか（rank_entry.hpp）
+    std::string rankPick;    // エントリーする内容（mod が書く）
     bool roomMods = true;    // 部屋で、同じ mod を入れている人を見分けるか（プレイヤーマッチだけ。room_mods.hpp）
     int bgm = -1;      // オンラインの対戦で鳴らす曲（-1 = ゲームのまま）
     std::string bgmFile;  // 取り込んだ曲を選んだときの名前（こちらは相手に送らない）
@@ -113,6 +117,7 @@ public:
     bool training() const { return battle_ && training_; }  // オンラインのトレーニング
     bool playerMatch() const { return battle_ && player_; }  // プレイヤーマッチの対戦中
     bool connected() const { return connected_; }   // 観戦も含む。安全ゲートの「オンラインの証拠」に使う
+    int roomMembers(const IMemory& mem) const;      // 部屋にいる人数（自分も含む）。読めなければ 0
     bool loaded() const { return !data_.empty(); }  // 自分の戦績が読めている
     const std::vector<MatchRecord>& log() const { return log_; }
     void addPanelRows(UiWindow& w, const NetMeter& net) const;  // 対戦中に左上のパネルへ足す行

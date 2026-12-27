@@ -2,6 +2,7 @@
 #include "i18n.hpp"
 
 #include <algorithm>
+#include <utility>
 #include <cstdio>
 #include <cstring>
 
@@ -95,7 +96,7 @@ Settings Settings::fromIni(const Ini& ini, std::vector<std::string>* w) {
 
 Controller::Controller(Settings s, GameLayout layout)
     : s_(std::move(s)), reader_(std::move(layout)), gate_(s_.gate),
-      net_(s_.netHistorySec), online_(s_.online), flow_(s_.online), meter_(120), scene_(s_.scene), dummyOn_(s_.dummy.startOn) { view_.netGraph = s_.online.graph; }
+      net_(s_.netHistorySec), online_(s_.online), flow_(s_.online), meter_(120), scene_(s_.scene), dummyOn_(s_.dummy.startOn) { view_.netGraph = s_.online.graph; rank_.setPick(RankPick::parse(s_.online.rankPick)); }
 
 void Controller::tick(const IMemory& mem, double now, double sw, double sh, IMemoryWriter* writer) {
     // 1) 判定は読まずに、モードや戦績などだけ読む
@@ -113,7 +114,7 @@ void Controller::tick(const IMemory& mem, double now, double sw, double sh, IMem
 
     // 対戦カードのスキップ（書き込みの条件は SceneControl が自分で確かめる）
     scene_.tick(mem, writer, pressed_);
-    pressed_ = false;
+    const bool pressed = std::exchange(pressed_, false);
     quickReady_ = scene_.quickReady(mem, perm_);
     if (scene_.menuOpen() && !(scene_.quick() ? quickReady_ : perm_.trainingWrites && scene_.inBattle(mem))) scene_.closeMenu();
     // 場面が変わったら閉じる（対戦が始まったのに操作を取られたまま、にならないように）
@@ -127,6 +128,8 @@ void Controller::tick(const IMemory& mem, double now, double sw, double sh, IMem
     tickHud(mem, writer);
     stages_.mark(N_("場面とツール"));
     tickShare(mem, now, writer);
+    login_.tick(mem, s_.online.match, s_.online.autoLogin && s_.tools.enabled, scene_.atMainMenu(mem, perm_), now);
+    tickRank(mem, now, pressed, writer);
     joins_.tick(mem, s_.online.session, s_.online.joinNotice && s_.tools.enabled && online_.playerMatch(), now);
     mods_.tick(mem, s_.online.session, s_.online.match, s_.online.roomMods && s_.tools.enabled && s_.online.configured(), now, roomNet_, share_.connected() ? online_.link().other : 0);
     joins_.mark([&](uint64_t id) { return mods_.has(id); });
@@ -367,6 +370,7 @@ void Controller::onMenuPad(uint32_t gameBits) {
 void Controller::openDummyMenu() {
     bool dummy = false;
     updateOpen_ = false;
+    rank_.close();
     scene_.hideMenu();
     closeTools();
     lastMenu_ = Menu::Dummy;
@@ -376,7 +380,15 @@ void Controller::openDummyMenu() {
 void Controller::toggleCharMenu(const IMemory& mem) {
     if (rematch_.open()) return;
     if (scene_.menuOpen()) { scene_.closeMenu(); return; }
+    if (rank_.running()) return;
+    if (rank_.atRankMenu()) {  // ランクマッチのメニューでは、登録するキャラの画面
+        if (rank_.open()) { rank_.close(); return; }
+        openRank();
+        lastMenu_ = Menu::Chara;
+        return;
+    }
     menu_.close();
+    rank_.close();
     updateOpen_ = false;
     closeTools();
     std::vector<std::pair<int, std::string>> files;
@@ -391,6 +403,7 @@ void Controller::toggleCharMenu(const IMemory& mem) {
 
 void Controller::switchMenu(const IMemory& mem) {
     if (updateOpen_) return;
+    if (rank_.open()) { openTools(mem); return; }
     if (toolsOpen_ && (editor_.open() || padPage_ || colorPage_ || hitPage_ || trainPage_)) {  // 下のページからは、ツールの画面に戻る
         editor_.cancel();
         padPage_ = colorPage_ = hitPage_ = trainPage_ = false;
@@ -403,9 +416,9 @@ void Controller::switchMenu(const IMemory& mem) {
     for (int i = 0; i < 3; ++i, m = (m + 1) % 3) {
         if (m == static_cast<int>(Menu::Dummy) && canOpenDummyMenu() && !perm_.replayWrites) { if (!menu_.open()) openDummyMenu(); return; }
         if (m == static_cast<int>(Menu::Tools) && canOpenTools()) { if (!toolsOpen_) openTools(mem); return; }
-        if (m == static_cast<int>(Menu::Chara) && (perm_.trainingWrites || quickReady_)) {
+        if (m == static_cast<int>(Menu::Chara) && (perm_.trainingWrites || quickReady_ || rank_.atRankMenu())) {
             if (!scene_.menuOpen()) toggleCharMenu(mem);
-            if (scene_.menuOpen()) return;
+            if (scene_.menuOpen() || rank_.open()) return;
         }
     }
 }

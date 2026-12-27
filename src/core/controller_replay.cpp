@@ -55,7 +55,7 @@ bool Controller::captureMark(const IMemory& mem, const ReplayPos& at, ReplayMark
     if (!mgr) return false;
     out.frame = at.frame;
     out.round = at.round;
-    return captureState(mem, *mgr, matchIdentity(mem), out.state, marks_.empty() ? nullptr : &marks_.back().state, &out.added) == StateResult::Ok;
+    return captureState(mem, *mgr, matchIdentity(mem), out.state, marks_.empty() ? nullptr : &marks_.back().state, &out.added, stateModels(mem)) == StateResult::Ok;
 }
 
 void Controller::tickReplay(const IMemory& mem, bool advanced, IMemoryWriter* writer) {
@@ -103,7 +103,14 @@ void Controller::tickReplay(const IMemory& mem, bool advanced, IMemoryWriter* wr
 bool Controller::restoreMark(const IMemory& mem, IMemoryWriter* writer, const ReplayMark& m) {
     auto mgr = resolve(s_.tools.stateManager, mem);
     if (!mgr || !writer) return false;
-    if (restoreState(mem, *writer, *mgr, matchIdentity(mem), m.state) != StateResult::Ok) { toolMessage(tr("戻せませんでした")); return false; }
+    const auto from = replayPos(mem);
+    const auto r = restoreState(mem, *writer, *mgr, matchIdentity(mem), m.state, stateModels(mem));
+    if (r != StateResult::Ok) { toolMessage(r == StateResult::ModelGone ? tr("3D の演出が出ている場面には戻せません") : tr("戻せませんでした")); return false; }
+    const auto now = replayPos(mem);
+    char note[160];
+    std::snprintf(note, sizeof note, "replay restore: round %d frame %d -> round %d frame %d (now %d/%d), %zu ranges, %zu pages, %zu models", from ? from->round : -1, from ? from->frame : -1,
+                  m.round, m.frame, now ? now->round : -1, now ? now->frame : -1, m.state.regions.size(), m.state.pages.size(), m.state.models.size());
+    replayNote_ = note;
     afterStateLoaded();
     replayRound_ = -1;
     return true;
@@ -122,6 +129,18 @@ void Controller::replaySeek(const IMemory& mem, IMemoryWriter* writer, int steps
         if (i < 0) { toolMessage(tr("ここから先は、まだ再生していません")); return; }
         i = std::min(static_cast<int>(marks_.size()) - 1, i + steps - 1);
     }
+    // 3D の演出の途中だった場面には戻せないので、いちばん近い、戻せる場面にする（まず同じ向き、無ければ反対側）
+    const auto models = stateModels(mem);
+    const int n = static_cast<int>(marks_.size()), dir = steps < 0 ? -1 : 1;
+    auto fits = [&](int k) {
+        const auto& m = marks_[static_cast<size_t>(k)];
+        return (steps < 0 ? m.frame <= at->frame - 30 || k == 0 : m.frame > at->frame + 10) && stateModelsAlive(mem, m.state, models);
+    };
+    int pick = i;
+    while (pick >= 0 && pick < n && !fits(pick)) pick += dir;
+    if (pick < 0 || pick >= n) for (pick = i - dir; pick >= 0 && pick < n && !fits(pick);) pick -= dir;
+    if (pick < 0 || pick >= n) { toolMessage(tr("3D の演出が出ている場面には戻せません")); return; }
+    i = pick;
     replayTaking_ = false;
     const int from = at->frame, to = marks_[static_cast<size_t>(i)].frame;
     if (!restoreMark(mem, writer, marks_[static_cast<size_t>(i)])) return;

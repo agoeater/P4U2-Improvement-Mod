@@ -1,5 +1,5 @@
 // d3d9.dll の代理（プロキシ）。ゲームフォルダに置くと、ゲームは Windows の d3d9.dll より先にこれを読み込みます。
-// 本物の d3d9.dll（または DXVK・ReShade など、settings の chain_d3d9 で指定したもの）へそのまま中継し、
+// 本物の d3d9.dll（または DXVK・ReShade など、同じフォルダに d3d9_chain.dll の名前で置いたもの）へそのまま中継し、
 // Direct3DCreate9 / Direct3DCreate9Ex で作られたデバイスの Present・Reset に割り込んで描画します。
 // ゲームの exe には触れません（Denuvo で守られた exe のコードは書き換えない）。
 #include <windows.h>
@@ -35,11 +35,9 @@ BOOL CALLBACK loadReal(PINIT_ONCE, PVOID, PVOID*) {
     p4im::win::Mod::instance().loadSettings(dir);
     if (g_restarted) p4im::win::Log::line(p4im::tr("メニューからの再起動で始まりました"));
 
-    std::wstring chain = p4im::win::Mod::instance().chainD3d9();
-    if (chain.empty() && GetFileAttributesW((dir + L"\\d3d9_chain.dll").c_str()) != INVALID_FILE_ATTRIBUTES) chain = L"d3d9_chain.dll";
-    if (!chain.empty()) {
-        std::wstring path = (chain.find(L':') == std::wstring::npos) ? dir + L"\\" + chain : chain;
-        g_real = LoadLibraryW(path.c_str());
+    const std::wstring chain = dir + L"\\d3d9_chain.dll";  // 名前と場所は決まっている（設定では変えられない）
+    if (GetFileAttributesW(chain.c_str()) != INVALID_FILE_ATTRIBUTES) {
+        g_real = LoadLibraryW(chain.c_str());
         if (g_real) p4im::win::Log::line(p4im::tr("d3d9_chain.dll を読み込みました"));
         else p4im::win::Log::line(p4im::tr("d3d9_chain.dll を読み込めませんでした。Windows の d3d9.dll を使います"));
     }

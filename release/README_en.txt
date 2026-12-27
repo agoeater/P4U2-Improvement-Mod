@@ -1,4 +1,4 @@
-﻿P4U2 Improvement Mod  v24
+﻿P4U2 Improvement Mod  v25
 For the Steam version of Persona 4 Arena Ultimax (unofficial)
 
 == Read this first ==
@@ -13,10 +13,10 @@ For the Steam version of Persona 4 Arena Ultimax (unofficial)
 2. Double-click install.bat. It finds the game folder by itself.
 3. Start the game. If an info panel appears at the top left, it works.
 To update, just run the install.bat of the new version (your settings and palettes are kept).
-From v18 on, the mod asks "Update now?" in the main menu when a new version is out. Only if you choose "Update" does it
-download d3d9.dll from the GitHub release page and replace the file (it checks that the file matches the published one;
-the previous version is kept as p4u2im_old.dll). For this it looks up the version number on GitHub at every start.
-It sends only a normal web request, never your settings or records. To stop it: TAB > "Update" > "Check at startup".
+When a new version is out, the mod tells you in the main menu and can open the release page in your browser. It never
+downloads or replaces files (the in-game update of v18 to v24 has been removed). To tell you, it looks up the version
+number on GitHub at every start. It sends only a normal web request, never your settings or records.
+To stop it: TAB > "Update" > "Check at startup".
 To remove it, run uninstall.bat. It asks whether to delete your settings and records too.
 By hand: put d3d9.dll next to P4U2.exe. Delete it to uninstall.
 
@@ -51,7 +51,7 @@ These keys are not passed to the game (by default the game also uses TAB as STAR
   online play (the online default is 3). It works only in Training Mode.
 - Tools: pause and frame step, save states (4), saving and editing dummy recordings, rewinding a replay and taking
   control from any point, hiding the life gauge, music, color editor, button assignment, V-Sync, restarting the game
-- Skip the versus screen with a button (offline)
+- Skip the versus screen with a button (offline and replays)
 - History of your online grade, color and PSR, plus ping and rollback during matches
 - Start training from the title screen, the main menu (also after opening NETWORK) or training character select: press HOME there, pick characters, stage, music and which
   side you control (1P or 2P), and go straight in. It remembers your last setup, so HOME and confirm is enough. The
@@ -119,6 +119,13 @@ input delay, automatic rematches and the character values in online training cha
   the host appear at the top of the screen for a few seconds (their ping to you if you are the host). The mod only reads
   values the game already has, and the match is not affected. The name is only shown, never saved or sent. Turn it off with
   "Join notice" in TAB.
+- Auto login (off by default): set "Auto login" to On in TAB and the mod logs in to the network once, when you reach the main
+  menu after starting the game.
+- Ranked entry (off by default, experimental): in TAB > "Ranked entry", pick your character, color, navigator, search
+  conditions and so on. Set it to "At startup" and the mod enters ranked after the auto login, following a 5-second countdown.
+  Any button stops the countdown. You can also enter right away from the same screen.
+  While entered, press HOME in the ranked menu to change your setup and enter again without character select. The mod cancels
+  the entry first and then enters again. It can't be used once an opponent is found, and it does nothing during matches.
 There is no official guarantee that playing online with a mod installed is allowed. If in doubt, uninstall it first.
 During a match, F4 cycles: hide the graph at the bottom right > hide all > show all.
 

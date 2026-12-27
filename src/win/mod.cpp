@@ -23,6 +23,7 @@
 #include "pad.hpp"
 #include "restart.hpp"
 #include "room_ready.hpp"
+#include "crash_note.hpp"
 #include "train_hook.hpp"
 #include "updater.hpp"
 #include "ui.hpp"
@@ -59,7 +60,6 @@ struct Mod::Impl {
     std::wstring dir, iniPath;
     std::string iniText;
     bool enabled = true;
-    std::wstring chain;
     std::unique_ptr<Controller> ctl;
     ProcessMemory mem;
     ProcessWriter writer;
@@ -73,10 +73,11 @@ struct Mod::Impl {
     bool ignoreGamePad = false;  // XInput のパッドはゲーム側の入力にも出るので、二重に数えない
     bool gamePadTried = false, threadLogged = false;
     int padRepeat = 0;
-    int skippedLogged = 0, onlineSkipLogged = 0, delayRoundLogged = 0, joinLogged = 0, rematchLogged = 0;
+    int skippedLogged = 0, onlineSkipLogged = 0, delayRoundLogged = 0, joinLogged = 0, rematchLogged = 0, rankLogged = 0;
     TrainHook trainHook;
     int trainLogged = 0;
     int roomModsLogged = 0;
+    AutoLogin::State loginLogged = AutoLogin::State::Waiting;
     std::atomic<DWORD> drawThread{0};  // 描画のスレッド
     std::atomic<bool> cutinSkipLogged{false};
     std::string cutinNote;
@@ -97,7 +98,7 @@ struct Mod::Impl {
     PreviewBuilder previewMaker;
     bool blocked = false;       // ゲームの版が違うので、何もしない（はじめに知らせだけ出す）
     int menuShown = 0;
-    Updater updater;            // 新しい版の確認と入れ替え
+    Updater updater;            // 新しい版の確認
     bool updateTried = false;
     std::vector<std::pair<std::string, std::string>> dummyVals;  // まだ保存していないダミーの設定
     double dummyValsAt = 0;
@@ -132,7 +133,8 @@ struct Mod::Impl {
         iniText = readFileUtf8(iniPath, &ok);
         const Ini own = Ini::parse(iniText);
         Ini ini = defaultIni();
-        ini.overlay(own);
+        std::vector<std::string> ignored;
+        ini.overlay(userSettings(own, &ignored));  // 使うのは、変えてよい設定だけ
         setLang(langFromCode(lower(ini.get("general", "language", "auto"))).value_or(windowsLang()));
         if (!ok) {  // 初めて: 説明つきの設定ファイルを作る
             iniText = iniTemplate();
@@ -141,7 +143,6 @@ struct Mod::Impl {
             Log::line(f ? tr("設定ファイル p4u2im.ini を作りました") : tr("p4u2im.ini に書き込めません"));
         }
         enabled = ini.getBool("general", "enabled", true);
-        chain = widen(ini.get("general", "chain_d3d9"));
         uiScale = static_cast<float>(ini.getDouble("general", "ui_scale", 1.0));
         theme = {};
         const std::string accent = ini.get("general", "ui_accent");
@@ -152,7 +153,12 @@ struct Mod::Impl {
         auto settings = Settings::fromIni(ini, &warn);
         warningCount = static_cast<int>(warn.size());
         for (auto& w : warn) Log::line(trf("設定の警告: {0}", w));
-        blocked = !isKnownGame() && !ini.getBool("general", "any_version", false);  // any_version は、新しい版の場所を調べる人のためのもの
+        if (!ignored.empty()) {
+            std::string names;
+            for (size_t i = 0; i < ignored.size() && i < 5; ++i) names += (i ? ", " : "") + ignored[i];
+            Log::line(trf("p4u2im.ini では変えられない項目があったので、使いませんでした（{0} 件）: {1}", ignored.size(), names));
+        }
+        blocked = !isKnownGame();
         if (blocked) Log::line(tr("ゲームの版が想定と違うので、この mod は何もしません。新しい版の mod を待ってください"));
         const UpdateState keep = ctl ? ctl->updateState() : UpdateState{};
         ctl = std::make_unique<Controller>(settings, layout);
@@ -176,7 +182,7 @@ struct Mod::Impl {
         colorPending = false;
         bool hasLog = false;
         ctl->online().loadLog(readFileUtf8(dir + L"\\p4u2im_rank.csv", &hasLog));
-        skippedLogged = onlineSkipLogged = delayRoundLogged = joinLogged = rematchLogged = roomModsLogged = 0;
+        skippedLogged = onlineSkipLogged = delayRoundLogged = joinLogged = rematchLogged = rankLogged = roomModsLogged = 0;
         delayFailLogged = false;
         sceneMsg.clear();
 
@@ -240,7 +246,8 @@ struct Mod::Impl {
 
     void menuKey(MenuKey k) {
         if (ctl->rematch().open()) ctl->onRematchKey(k, now());
-        else if (ctl->updateOpen()) ctl->onUpdateKey(k, mem, &writer);
+        else if (ctl->rankEntry().open()) ctl->onRankKey(k);
+        else if (ctl->updateOpen()) ctl->onUpdateKey(k);
         else if (ctl->toolsOpen()) ctl->onToolKey(k, mem, &writer);
         else if (ctl->scene().menuOpen()) ctl->onCharKey(k, mem, &writer);
         else ctl->onMenuKey(k);
@@ -289,7 +296,7 @@ struct Mod::Impl {
         }
     }
 
-    // 新しい版の確認。起動して少したってから 1 回と、ツールで頼まれたとき。入れ替えは、画面で選ばれたときだけ
+    // 新しい版の確認。起動して少したってから 1 回と、ツールで頼まれたとき。知らせるだけで、ファイルは取らない
     void tickUpdate() {
         if (!updateTried && now() > 5) {
             updateTried = true;
@@ -297,24 +304,16 @@ struct Mod::Impl {
         }
         switch (ctl->takeUpdateRequest()) {
             case UpdateRequest::Check: startCheck(); break;
-            case UpdateRequest::Install:
-                if (updater.busy()) break;
-                updater.install(ctl->updateState().info, ownModulePath());
-                ctl->setUpdate(UpdateStage::Loading);
-                break;
             case UpdateRequest::Page: openBrowser(updatePageUrl(ctl->updateState().info.version)); break;
             case UpdateRequest::None: break;
         }
-        if (ctl->updateState().stage == UpdateStage::Loading) ctl->setUpdatePercent(updater.percent());
         const auto e = updater.take();
         if (!e) return;
         ctl->setUpdate(e->stage, e->info);
         switch (e->stage) {
             case UpdateStage::Latest: Log::line(tr("アップデート: 今の版が最新です")); break;
             case UpdateStage::Found: Log::line(trf("アップデート: 新しい版 {0} が出ています", "v" + e->info.version)); break;
-            case UpdateStage::Done: Log::line(trf("アップデート: {0} に入れ替えました。前の版は p4u2im_old.dll に残してあります", "v" + e->info.version)); break;
             case UpdateStage::CheckFailed: Log::line(trf("アップデート: 確認できませんでした: {0}", e->log)); break;
-            case UpdateStage::InstallFailed: Log::line(trf("アップデート: 入れ替えられませんでした: {0}", e->log)); break;
             default: break;
         }
     }
@@ -337,15 +336,44 @@ struct Mod::Impl {
         // ツールはどこでも開けるので、mod のキーはゲームに渡さない（標準の設定では TAB が START と重なっている）
         const bool own = ctl->settings().tools.enabled;
         setReservedKeys(own ? ownKeys : std::vector<int>{});
+        if (const auto note = ctl->takeReplayNote(); !note.empty()) {
+            Log::line(note);
+            watchCrash(5000);
+        }
         const auto sink = ctl->replaySink();
         setInputSink(sink ? reinterpret_cast<uint16_t*>(static_cast<uintptr_t>(*sink)) : nullptr);
         // 再戦。準備完了はゲームの関数で、結果の画面とキャラ選択は決定ボタンで進める
-        setAutoPress(ctl->rematch().press());
+        setAutoPress(ctl->rematch().press() | ctl->rankEntry().press());
         setPadHold(ctl->rematch().hold());
         setInputDelay(ctl->practiceDelay());
         if (ctl->takeRoomReady()) {
             const bool ok = gamePadThread() == GetCurrentThreadId() && pickRoomReady();
             Log::line(ok ? tr("再戦: 準備完了を選びました") : tr("再戦: 準備完了を選べませんでした。手で選んでください"));
+        }
+        // 自動ログイン。頼むのは、起動してから 1 回だけ
+        auto& login = ctl->autoLogin();
+        if (login.take()) {
+            const bool ok = gamePadThread() == GetCurrentThreadId() && pickLogin();
+            if (!ok) login.refused();
+            Log::line(ok ? tr("自動ログイン: ログインを始めます") : tr("自動ログイン: ログインを始められませんでした"));
+        }
+        if (login.state() != loginLogged) {
+            if (loginLogged == AutoLogin::State::Asked && login.state() == AutoLogin::State::Done) Log::line(trf("自動ログイン: ログインしました（{0} 秒）", std::to_string(static_cast<int>(login.seconds() + 0.5))));
+            if (loginLogged == AutoLogin::State::Asked && login.state() == AutoLogin::State::Failed) Log::line(tr("自動ログイン: ログインできませんでした"));
+            loginLogged = login.state();
+        }
+        // ランクマッチのエントリー。ゲームのメニューの項目を、代わりに選ぶ
+        auto& rank = ctl->rankEntry();
+        if (rank.takeRedraw() && !(gamePadThread() == GetCurrentThreadId() && redrawRankInfo())) Log::line(tr("ランクマのメニューの「キャラクター」の表示を新しくできませんでした（登録はできています）"));
+        if (const int what = rank.take()) {
+            const bool ok = gamePadThread() == GetCurrentThreadId() && pickRank(what);
+            if (!ok) rank.refused();
+            else if (what == RankEntry::kOpenMenu) Log::line(tr("ランクマのエントリーを始めます"));
+        }
+        if (const int n = rank.runs(); n != rankLogged) {
+            using E = RankEntry::End;
+            if (n > rankLogged) Log::line(rank.end() == E::Entered ? rank.swapping() ? tr("内容を変えて、エントリーし直しました") : tr("ランクマにエントリーしました") : rank.end() == E::Stopped ? tr("エントリーの自動操作をやめました") : tr("自動でエントリーできませんでした。手で選んでください"));
+            rankLogged = n;
         }
         if (const int n = ctl->rematch().count(); n != rematchLogged) {
             if (n > rematchLogged) Log::line(tr("再戦: 2 人とも再戦を選びました"));
@@ -547,6 +575,7 @@ struct Mod::Impl {
             hs.push_back({key(Action::StepFrame), tr("コマ送り")});
         }
         if (ctl->quickReady()) hs.push_back({key(Action::ToggleChar), tr("トレーニングを始める")});
+        else if (ctl->rankEntry().atRankMenu()) hs.push_back({key(Action::ToggleChar), tr("キャラ変更")});
         hs.erase(std::remove_if(hs.begin(), hs.end(), [](const UiHint& h) { return h.key.empty(); }), hs.end());
         return hs;
     }
@@ -616,8 +645,8 @@ struct Mod::Impl {
         if (rm.cover()) { coverText = rm.notice(); coverStage = rm.stage(); }
         if (coverShown > 0) drawRematchCover(overlay, coverText, coverStage, coverShown, t, w, h, s, theme);
         drawJoins(overlay, ctl->joins().lines(), now(), w, s, theme);
-        if (coverShown < 0.5f || !ctl->rematch().cover()) drawNotice(overlay, ctl->rematch().notice(), static_cast<int>(ctl->joins().lines().size()), w, s, theme);
-        const int open = ctl->rematch().open() ? 5 : ctl->updateOpen() ? 4 : ctl->scene().menuOpen() ? 1 : ctl->menuOpen() ? 2 : ctl->toolsOpen() ? 3 : 0;
+        if (coverShown < 0.5f || !ctl->rematch().cover()) drawNotice(overlay, ctl->rematch().notice().empty() ? ctl->rankEntry().notice() : ctl->rematch().notice(), static_cast<int>(ctl->joins().lines().size()), w, s, theme);
+        const int open = ctl->rematch().open() ? 5 : ctl->rankEntry().open() ? 6 : ctl->updateOpen() ? 4 : ctl->scene().menuOpen() ? 1 : ctl->menuOpen() ? 2 : ctl->toolsOpen() ? 3 : 0;
         if (open != menuShown) { anim.reset(); menuShown = open; }
         if (!open) {
             if (!ctl->paused()) return;
@@ -627,7 +656,7 @@ struct Mod::Impl {
             drawPauseBar(overlay, hs, w, h, s, theme);
             return;
         }
-        auto win = open == 5 ? ctl->rematch().window() : open == 4 ? ctl->updateWindow() : open == 1 ? ctl->scene().menuWindow() : open == 2 ? ctl->menuWindow() : ctl->toolsWindow();
+        auto win = open == 5 ? ctl->rematch().window() : open == 6 ? ctl->rankEntry().window() : open == 4 ? ctl->updateWindow() : open == 1 ? ctl->scene().menuWindow() : open == 2 ? ctl->menuWindow() : ctl->toolsWindow();
         const bool pic = win.preview.chara >= 0;
         if (pic && !loadPreview() && ctl->perm().sound) {  // 作るにはゲームの読み込みを使うので、オンラインの対戦中は始めない
             previewTried = true;
@@ -675,7 +704,6 @@ void Mod::loadSettings(const std::wstring& gameDir) {
     if (d_->enabled && d_->ctl->settings().replay.archive) startReplayArchive(gameDir);
 }
 
-std::wstring Mod::chainD3d9() const { return d_->chain; }
 
 void Mod::onDeviceCreated(IDirect3DDevice9* dev) {
     d_->device = dev;

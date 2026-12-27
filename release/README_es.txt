@@ -1,4 +1,4 @@
-﻿P4U2 Improvement Mod  v24
+﻿P4U2 Improvement Mod  v25
 Para la versión de Steam de Persona 4 Arena Ultimax (no oficial)
 
 == Lee esto primero ==
@@ -13,10 +13,10 @@ Para la versión de Steam de Persona 4 Arena Ultimax (no oficial)
 2. Haz doble clic en install.bat. Encuentra la carpeta del juego por sí solo.
 3. Inicia el juego. Si aparece un panel arriba a la izquierda, funciona.
 Para actualizar, ejecuta el install.bat de la versión nueva (se conservan tus ajustes y paletas).
-Desde la v18, el mod pregunta en el menú principal si quieres actualizar cuando sale una versión nueva. Solo si eliges
-"Actualizar" descarga d3d9.dll de la página de GitHub y reemplaza el archivo (comprueba que sea igual al publicado; la
-versión anterior queda en p4u2im_old.dll). Para ello consulta el número de versión en GitHub en cada inicio. Solo envía
-una petición web normal, nunca tus ajustes ni registros. Para desactivarlo: TAB > "Actualización" > "Comprobar al iniciar".
+Cuando sale una versión nueva, el mod avisa en el menú principal y puede abrir la página de publicación en el navegador. Nunca
+descarga ni reemplaza archivos (se ha quitado la actualización dentro del juego de la v18 a la v24). Para avisar, consulta el
+número de versión en GitHub en cada inicio. Solo envía una petición web normal, nunca tus ajustes ni registros.
+Para desactivarlo: TAB > "Actualización" > "Comprobar al iniciar".
 Para quitarlo, ejecuta uninstall.bat. Te pregunta si quieres borrar también los ajustes y registros.
 A mano: pon d3d9.dll junto a P4U2.exe. Para quitarlo, bórrala.
 
@@ -52,7 +52,7 @@ Estas teclas no llegan al juego (por defecto el juego también usa TAB como STAR
 - Herramientas: pausa y avance de frame, estados guardados (4), guardar y editar grabaciones del muñeco, retroceder una
   repetición y tomar el control desde cualquier punto, ocultar la barra de vida, música, editor de colores, botones,
   V-Sync, reiniciar el juego
-- Saltar la pantalla de versus con un botón (sin conexión)
+- Saltar la pantalla de versus con un botón (sin conexión y repeticiones)
 - Evolución de tu grado, color y PSR en línea, además de ping y rollback durante los combates
 - Empezar el entrenamiento desde el título, el menú principal (también después de abrir NETWORK) o la selección de personaje del entrenamiento: pulsa HOME, elige personajes, escenario,
   música y el lado a controlar (1P o 2P) y empieza directamente. Recuerda la última configuración, así que basta con
@@ -126,6 +126,13 @@ retardo de entrada, la revancha automática y los valores del personaje en el en
   nombre y su ping con el anfitrión aparecen unos segundos en la parte superior (el ping contigo, si eres el anfitrión). El mod
   solo lee valores que el juego ya tiene y no afecta al combate. El nombre solo se muestra; nunca se guarda ni se envía. Se
   desactiva con "Aviso de entrada" en TAB.
+- Inicio de sesión (apagado por defecto): elige Sí en "Inicio de sesión" en TAB y el mod inicia sesión en la red una vez, cuando
+  llegas al menú principal después de abrir el juego.
+- Clasificatoria (apagado por defecto, experimental): en TAB > "Clasificatoria", elige personaje, color, navegador, condiciones de
+  búsqueda, etc. Con "Al iniciar", el mod se inscribe en la clasificatoria tras el inicio de sesión, después de una cuenta atrás de
+  5 segundos. Cualquier botón la detiene. También puedes inscribirte al momento desde la misma pantalla.
+  Ya inscrito, pulsa HOME en el menú de clasificatoria para cambiar tu selección y volver a entrar sin pasar por la selección de
+  personaje (el mod cancela la inscripción y entra de nuevo). No funciona una vez encontrado un rival, y no hace nada durante los combates.
 No hay garantía oficial de que se permita jugar en línea con un mod instalado. Si tienes dudas, quítalo antes.
 Durante el combate, F4 alterna: oculta el gráfico de abajo a la derecha > oculta todo > muestra todo.
 

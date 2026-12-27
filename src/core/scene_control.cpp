@@ -424,6 +424,13 @@ bool SceneControl::settled(const IMemory& m) const {
     return next && exit && hold && mode && *mode != kModeOnline && *next == kNoScene && *exit == 0 && *hold == 0;
 }
 
+bool SceneControl::atMenuScene(const IMemory& m) const {
+    if (!c_.configured() || !offline(m)) return false;
+    const auto scene = readInfo(m, kScene), next = readInfo(m, kNextScene), exit = readInfo(m, kExit), hold = readInfo(m, kExitHold);
+    return scene && next && exit && hold && *next == kNoScene && *exit == 0 && *hold == 0 &&
+           std::find(c_.quickScenes.begin(), c_.quickScenes.end(), *scene) != c_.quickScenes.end();
+}
+
 bool SceneControl::atMainMenu(const IMemory& m, const Permissions& perm) const {
     if (!perm.sound || perm.category == ModeCategory::Online || !settled(m)) return false;
     const auto scene = readInfo(m, kScene);
@@ -562,6 +569,32 @@ std::vector<std::pair<std::string, std::string>> SceneControl::remember(const IM
 int SceneControl::rows() const { return kRows + (quick_ ? 1 : 0); }
 int SceneControl::lineOf(int row) const { return quick_ ? row - 1 : row; }
 
+bool turnPick(CharPick& p, int row, int dir, int colors) {
+    const CharPick was = p;
+    auto turn = [](int v, int d, int lo, int n) { return lo + (((v - lo + d) % n) + n) % n; };
+    switch (row) {
+        case 0:
+            p.chara = turn(p.chara, dir, 0, kCharaCount);
+            if (!charaHasShadow(p.chara)) p.shadow = false;
+            break;
+        case 1:
+            if (charaHasShadow(p.chara)) p.shadow = !p.shadow;
+            break;
+        case 2: {
+            const bool together = p.persona == p.color;  // 同じ色にしていたら一緒に動かす
+            p.color = turn(p.color, dir, 0, colors);
+            if (together) p.persona = p.color;
+            break;
+        }
+        case 3:
+            if (charaHasPersona(p.chara)) p.persona = turn(p.persona, dir, 0, colors);
+            break;
+        case 4: p.glasses = turn(p.glasses, dir, -1, colors + 1); break;
+        default: break;
+    }
+    return p.chara != was.chara || p.shadow != was.shadow || p.color != was.color || p.persona != was.persona || p.glasses != was.glasses;
+}
+
 bool SceneControl::onKey(MenuKey k) {
     if (!open_) return false;
     const int count = rows();
@@ -592,27 +625,7 @@ bool SceneControl::onKey(MenuKey k) {
     if (line < 0) { ownSide_ ^= 1; side_ = ownSide_; return false; }
     if (line == kRowStage) { stage_ = step(stages_, stage_, dir); return false; }
     if (line == kRowBgm) { bgm_ = step(bgms_, bgm_, dir); return false; }
-    CharPick& p = pick_[line / 5];
-    auto turn = [](int v, int d, int lo, int n) { return lo + (((v - lo + d) % n) + n) % n; };
-    switch (line % 5) {
-        case 0:
-            p.chara = turn(p.chara, dir, 0, kCharaCount);
-            if (!charaHasShadow(p.chara)) p.shadow = false;
-            break;
-        case 1:
-            if (charaHasShadow(p.chara)) p.shadow = !p.shadow;
-            break;
-        case 2: {
-            const bool together = p.persona == p.color;  // 同じ色にしていたら一緒に動かす
-            p.color = turn(p.color, dir, 0, colors_);
-            if (together) p.persona = p.color;
-            break;
-        }
-        case 3:
-            if (charaHasPersona(p.chara)) p.persona = turn(p.persona, dir, 0, colors_);
-            break;
-        case 4: p.glasses = turn(p.glasses, dir, -1, colors_ + 1); break;
-    }
+    turnPick(pick_[line / 5], line % 5, dir, colors_);
     return false;
 }
 

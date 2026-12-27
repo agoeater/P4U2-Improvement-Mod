@@ -20,6 +20,9 @@
 
 namespace p4im {
 
+// ゲームの決定ボタン（ゲームの入力のビット。設定で B と D が入れ替わる）。読めないときは 0
+uint32_t confirmButton(const IMemory& m, const AddrExpr& at);
+
 // 伝え合う値
 enum RematchSay : int { kRematchOff = 0, kRematchOn = 1, kRematchYes = 2, kRematchNo = 3 };  // 使わない / 使う（まだ選んでいない）/ する / しない
 

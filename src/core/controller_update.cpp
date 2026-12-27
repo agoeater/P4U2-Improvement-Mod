@@ -1,4 +1,5 @@
-// 新しい版のお知らせの画面。聞くのはオフラインのメインメニューだけで、「アップデートする」を選ばれるまで何も変えない。
+// 新しい版のお知らせの画面。聞くのはオフラインのメインメニューだけで、知らせて、頼まれたら公開ページをブラウザで開くだけ。
+// mod が自分でファイルを取ったり入れ替えたりはしない。
 #include <algorithm>
 
 #include "controller.hpp"
@@ -14,6 +15,7 @@ constexpr int kAskGuard = 40;     // 出た直後は、連打で決まらない�
 
 void Controller::openUpdate(bool asked) {
     closeTools();
+    rank_.close();
     scene_.hideMenu();
     menu_.close();
     updateOpen_ = true;
@@ -33,10 +35,8 @@ void Controller::openUpdate(bool asked) {
 void Controller::setUpdate(UpdateStage stage, const UpdateInfo& info) {
     update_.stage = stage;
     if (!info.version.empty()) update_.info = info;
-    if (stage == UpdateStage::Loading) update_.percent = 0;
     updateRow_ = 0;
     updateGuard_ = std::max(updateGuard_, 10);
-    if ((stage == UpdateStage::Done || stage == UpdateStage::InstallFailed) && !updateOpen_ && atMenu_ && !anyMenuOpen()) openUpdate(true);
 }
 
 void Controller::tickUpdate(const IMemory& mem) {
@@ -64,30 +64,7 @@ std::vector<Controller::UpdateRow> Controller::updateRows() const {
         case UpdateStage::CheckFailed: text(tr("確認できませんでした。インターネットにつながっているか確かめてください"), UiRow::Tone::Warn); button(Up::Check, tr("もう一度確認する")); break;
         case UpdateStage::Found:
             text(trf("新しい版 {0} が出ています（今は {1}）", v, now), UiRow::Tone::Accent);
-            if (u.info.url.empty()) text(tr("この版は自動では入れ替えられません。公開ページから入れてください"));
-            else {
-                text(tr("アップデートしますか？ mod のファイルを入れ替えます。設定・カラー・曲はそのまま残り、ゲームを再起動すると新しい版になります"));
-                button(Up::Install, tr("アップデートする"));
-            }
-            button(Up::Page, tr("変更点をブラウザで見る"));
-            break;
-        case UpdateStage::Loading: {
-            text(trf("{0} をダウンロードしています", v));
-            UiRow r;
-            r.kind = UiRow::Kind::Field;
-            r.label = tr("進み具合");
-            r.percent = u.percent;
-            r.value = std::to_string(u.percent) + "%";
-            out.push_back({Up::None, r});
-            break;
-        }
-        case UpdateStage::Done:
-            text(trf("{0} に入れ替えました。ゲームを再起動すると新しい版になります", v), UiRow::Tone::Good);
-            button(Up::Restart, tr("今すぐ再起動する"));
-            break;
-        case UpdateStage::InstallFailed:
-            text(tr("入れ替えられませんでした。今の版のまま使えます（くわしくは p4u2im.log）"), UiRow::Tone::Warn);
-            button(Up::Install, tr("もう一度試す"));
+            text(tr("公開ページで変更点を見て、自分で入れてください。mod がファイルをダウンロードしたり、入れ替えたりすることはありません"));
             button(Up::Page, tr("公開ページをブラウザで開く"));
             break;
     }
@@ -104,7 +81,7 @@ std::vector<Controller::UpdateRow> Controller::updateRows() const {
         r.tone = s_.update.check ? UiRow::Tone::Good : UiRow::Tone::Dim;
         out.push_back({Up::Auto, r});
     }
-    button(Up::Close, u.stage == UpdateStage::Done ? tr("あとで") : tr("閉じる"));
+    button(Up::Close, tr("閉じる"));
     return out;
 }
 
@@ -122,7 +99,7 @@ UiWindow Controller::updateWindow() const {
     return w;
 }
 
-void Controller::onUpdateKey(MenuKey k, const IMemory& mem, IMemoryWriter* writer) {
+void Controller::onUpdateKey(MenuKey k) {
     if (!updateOpen_) return;
     std::vector<Up> ids;
     for (auto& r : updateRows()) if (r.id != Up::None) ids.push_back(r.id);
@@ -140,9 +117,7 @@ void Controller::onUpdateKey(MenuKey k, const IMemory& mem, IMemoryWriter* write
     if (updateGuard_ > 0) return;
     switch (id) {
         case Up::Check: updateRequest_ = UpdateRequest::Check; break;
-        case Up::Install: updateRequest_ = UpdateRequest::Install; break;
         case Up::Page: updateRequest_ = UpdateRequest::Page; break;
-        case Up::Restart: requestRestart(mem, writer); break;
         case Up::Close: updateOpen_ = false; break;
         case Up::Skip:
             s_.update.skip = update_.info.version;

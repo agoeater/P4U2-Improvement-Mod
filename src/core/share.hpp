@@ -30,6 +30,9 @@
 
 namespace p4im {
 
+constexpr int kMaxShareMessage = 2048;  // これより大きい 1 通は、送らないし読まない
+constexpr bool shareSizeOk(int64_t n) { return n > 0 && n <= kMaxShareMessage; }
+
 // 送り方（本物は win/steam_net.cpp）
 struct ShareTransport {
     virtual ~ShareTransport() = default;
